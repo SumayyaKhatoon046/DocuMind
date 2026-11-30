@@ -1,0 +1,26 @@
+# secrets
+.env
+*.env.local
+
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# node
+node_modules/
+dist/
+
+# runtime data (uploaded files and indexes) - never commit
+backend/app/storage/*
+!backend/app/storage/.gitkeep
+
+# os/editor
+.DS_Store
+.vscode/
+.idea/
+
+# tool caches and logs
+.ruff_cache/
+*.log

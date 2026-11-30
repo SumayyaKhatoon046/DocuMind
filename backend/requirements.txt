@@ -1,0 +1,29 @@
+# DocuMind backend. Every package is pinned to an exact version so that the server you deploy
+# is the one that was tested. Phase 1 versions were checked on PyPI on 2026-11-28; the
+# Phase 2 versions below are the ones that passed the full test suite on Python 3.11.18
+# (Phase 4, 2026-11-29). To upgrade a package: change it, run the tests, redeploy.
+# Later phases ADD packages here; nothing is removed.
+fastapi==0.165.0
+uvicorn==0.55.0
+pydantic==2.14.4
+pydantic-settings==2.16.3
+python-dotenv==1.2.4
+
+# --- Phase 2 (ingestion) ---
+python-multipart==0.0.34  # required by FastAPI to receive file uploads
+pypdf==7.2.0              # PDF text extraction (pure Python, BSD license)
+python-docx==1.2.0        # DOCX text extraction
+numpy==2.4.6              # vectors
+faiss-cpu==1.16.0         # vector index
+google-genai==3.6.1       # Gemini client (embeddings + answers)
+
+# --- Day 2: accounts, PostgreSQL and email ---
+argon2-cffi==25.1.0       # password hashing (Argon2id)
+PyJWT==2.15.1             # short-lived signed access tokens
+psycopg[binary]==3.3.9    # PostgreSQL/Neon driver (binary wheels, no system libs needed)
+psycopg-pool==3.3.3       # async connection pool for psycopg 3
+email-validator==2.4.0    # normalized email validation (syntax only, no DNS lookup)
+
+# --- testing ---
+pytest==9.2.0
+httpx==0.29.0

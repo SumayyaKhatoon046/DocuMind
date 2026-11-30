@@ -1,0 +1,148 @@
+"""Checks that run when the server starts (Phase 4).
+
+In production a half-configured server is worse than a server that refuses to start, because
+the first visitor would be the one to find out. So in production we check everything up
+front and stop with ONE message that lists every problem. In development we only warn.
+"""
+import logging
+import re
+import tempfile
+from urllib.parse import urlsplit
+
+from app.config import Settings, is_placeholder_database_url
+from app.rag.embeddings import is_configured
+from app.security.integrity import key_status
+
+logger = logging.getLogger("documind")
+
+# An origin is "scheme://host[:port]" and nothing else (no path, no trailing text).
+_ORIGIN = re.compile(r"https?://[^/\s*]+")
+_LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
+
+
+def _is_local(url: str) -> bool:
+    # urlsplit understands bracketed IPv6 hosts (e.g. http://[::1]:5173); splitting on ":"
+    # would return "[" instead of the host and wrongly treat an IPv6 local origin as remote.
+    return urlsplit(url).hostname in _LOCAL_HOSTS
+
+
+def _missing_or_placeholder(value: str) -> bool:
+    stripped = value.strip()
+    return not stripped or stripped.startswith("REPLACE_")
+
+
+def find_production_problems(settings: Settings) -> list[str]:
+    """Return a list of plain-language problems (an empty list means 'good to go')."""
+    problems: list[str] = []
+
+    if key_status() != "configured":
+        problems.append(
+            "INDEX_SIGNING_KEY is missing, still the placeholder, or shorter than 32 characters."
+        )
+    if not is_configured():
+        problems.append("GOOGLE_API_KEY is missing or still the placeholder.")
+    if not settings.gemini_text_model.strip():
+        problems.append("GEMINI_TEXT_MODEL is empty.")
+    if not settings.gemini_embedding_model.strip():
+        problems.append("GEMINI_EMBEDDING_MODEL is empty.")
+
+    # --- Day 2: a deployed app must have a real database, token secret and email provider. ---
+    if is_placeholder_database_url(settings.database_url):
+        problems.append("DATABASE_URL is missing or still a placeholder (PostgreSQL/Neon is required).")
+    if _missing_or_placeholder(settings.jwt_secret) or len(settings.jwt_secret.strip()) < 32:
+        problems.append("JWT_SECRET is missing, still the placeholder, or shorter than 32 characters.")
+    if not settings.email_provider:
+        problems.append("EMAIL_PROVIDER is not set (use 'smtp' or 'resend'). No verification email can be sent.")
+    elif settings.email_provider == "smtp":
+        if _missing_or_placeholder(settings.smtp_host):
+            problems.append("SMTP_HOST is missing or still a placeholder.")
+        if _missing_or_placeholder(settings.smtp_from):
+            problems.append("SMTP_FROM is missing or still a placeholder.")
+    elif settings.email_provider == "resend":
+        if _missing_or_placeholder(settings.resend_api_key):
+            problems.append("RESEND_API_KEY is missing or still a placeholder.")
+        if _missing_or_placeholder(settings.email_from):
+            problems.append("EMAIL_FROM is missing or still a placeholder.")
+    for name, value in (
+        ("EMAIL_VERIFICATION_BASE_URL", settings.email_verification_base_url),
+        ("PASSWORD_RESET_BASE_URL", settings.password_reset_base_url),
+    ):
+        if not value.strip():
+            problems.append(f"{name} is empty.")
+        elif not _is_local(value) and not value.startswith("https://"):
+            problems.append(f"{name} must use https:// in production.")
+
+    # `model_fields_set` lists the settings that were really provided (environment or .env).
+    # The built-in ALLOWED_ORIGINS default is the local dev URL, which is useless in production.
+    origins = settings.origins_list
+    if "allowed_origins" not in settings.model_fields_set or not origins:
+        problems.append(
+            "ALLOWED_ORIGINS is not set. List your frontend URL(s), e.g. https://your-app.vercel.app"
+        )
+    for origin in origins:
+        if "*" in origin:
+            problems.append('ALLOWED_ORIGINS must list exact URLs. "*" (everyone) is not allowed in production.')
+        elif not _ORIGIN.fullmatch(origin):
+            problems.append(
+                f'ALLOWED_ORIGINS entry "{origin}" is not a plain origin like https://your-app.vercel.app '
+                "(scheme and host only: no path, no spaces)."
+            )
+        elif origin.startswith("http://") and not _is_local(origin):
+            problems.append(
+                f'ALLOWED_ORIGINS entry "{origin}" uses http://. Use https:// for a deployed frontend.'
+            )
+
+    try:
+        settings.storage_path.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=settings.storage_path):
+            pass
+    except OSError:
+        problems.append(
+            "The storage folder cannot be written to. Check STORAGE_DIR (and that your disk is mounted there)."
+        )
+    return problems
+
+
+def run_startup_checks(settings: Settings) -> None:
+    """Called once when the app starts. Raises RuntimeError in production if anything is wrong."""
+    if not settings.is_production:
+        # Development: the Phase 1-3 behaviour (warnings only, requests get a clear 503 later).
+        status = key_status()
+        if status != "configured":
+            logger.warning(
+                "INDEX_SIGNING_KEY is %s. Indexes cannot be saved or loaded until it is set. See README.",
+                status,
+            )
+        if not is_configured():
+            logger.warning(
+                "GOOGLE_API_KEY is not set (or is still the placeholder). "
+                "Uploads and chat will be refused until it is. See README."
+            )
+        if is_placeholder_database_url(settings.database_url):
+            logger.warning(
+                "DATABASE_URL is not set: auth data will be kept in memory and lost on restart. "
+                "Set PostgreSQL/Neon credentials before using accounts for real work."
+            )
+        if _missing_or_placeholder(settings.jwt_secret) or len(settings.jwt_secret.strip()) < 32:
+            logger.warning("JWT_SECRET is missing or invalid; auth endpoints will refuse to issue tokens.")
+        if not settings.email_provider:
+            logger.warning(
+                "EMAIL_PROVIDER is not configured. Signup will work locally but no verification "
+                "email will be sent, and the response will say so."
+            )
+        return
+
+    problems = find_production_problems(settings)
+    if problems:
+        for problem in problems:
+            logger.critical("Startup check failed: %s", problem)
+        raise RuntimeError(
+            "DocuMind will not start in production (APP_ENV=production) because of "
+            f"{len(problems)} configuration problem(s):\n  - " + "\n  - ".join(problems)
+        )
+
+    # Not fatal, but almost certainly a mistake: only localhost origins means a deployed
+    # frontend will be blocked by CORS.
+    if all(_is_local(o) for o in settings.origins_list):
+        logger.warning("ALLOWED_ORIGINS only contains localhost. A deployed frontend will be blocked by CORS.")
+    logger.info("Startup checks passed (APP_ENV=production, version %s).", settings.app_version)

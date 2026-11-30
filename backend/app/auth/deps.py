@@ -1,0 +1,95 @@
+"""FastAPI dependencies shared by the auth routes and the protected document routes."""
+from dataclasses import dataclass
+
+from fastapi import Header, Request
+
+from app.auth import tokens
+from app.auth.email import EmailSender, build_email_sender
+from app.auth.repository import AuthRepository, build_repository
+from app.auth.tokens import CSRF_HEADER
+from app.config import Settings, get_settings
+from app.errors import AppError
+
+
+@dataclass(frozen=True)
+class AuthContext:
+    user_id: str
+    session_id: str
+    email: str
+
+
+async def get_repository(request: Request) -> AuthRepository:
+    """One repository per app process. Created lazily so plain TestClients work too."""
+    repository = getattr(request.app.state, "auth_repository", None)
+    if repository is None:
+        settings = get_settings()
+        repository = build_repository(settings)
+        request.app.state.auth_repository = repository
+    return repository
+
+
+def get_email_sender(request: Request) -> EmailSender:
+    sender = getattr(request.app.state, "email_sender", None)
+    if sender is None:
+        sender = build_email_sender(get_settings())
+        request.app.state.email_sender = sender
+    return sender
+
+
+def client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+def check_auth_rate_limits(request: Request, email_key: str) -> None:
+    """Two counters: one per source IP and one per normalized email address."""
+    ip_limiter = getattr(request.app.state, "auth_ip_limiter", None)
+    email_limiter = getattr(request.app.state, "auth_email_limiter", None)
+    if ip_limiter is not None:
+        ip_limiter.check(client_ip(request))
+    if email_limiter is not None:
+        email_limiter.check(email_key)
+
+
+def require_csrf(request: Request) -> None:
+    cookie = request.cookies.get(tokens.CSRF_COOKIE)
+    header = request.headers.get(CSRF_HEADER)
+    if not tokens.csrf_matches(cookie, header):
+        raise AppError(403, "CSRF_FAILED", "The request is missing a valid CSRF token.")
+
+
+async def get_optional_auth_context(
+    request: Request, authorization: str | None = Header(default=None)
+) -> AuthContext | None:
+    """Return the authenticated context, or None for legacy development sessions.
+
+    Production NEVER falls back to anonymous access. Development keeps the Day 1
+    X-Session-ID-only behaviour so the existing local app and tests still work.
+    """
+    settings: Settings = get_settings()
+    if not authorization:
+        if settings.is_production:
+            raise AppError(401, "AUTH_REQUIRED", "Sign in to continue.")
+        return None
+    parts = authorization.split()
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        raise AppError(401, "INVALID_ACCESS_TOKEN", "Sign in again to continue.")
+    claims = tokens.decode_access_token(parts[1], settings)
+    if claims is None:
+        raise AppError(401, "INVALID_ACCESS_TOKEN", "Sign in again to continue.")
+    repository = await get_repository(request)
+    user = await repository.get_user_by_id(claims.user_id)
+    session = await repository.get_session(claims.session_id)
+    if user is None or session is None or session.user_id != claims.user_id:
+        raise AppError(401, "SESSION_EXPIRED", "Your session has ended. Sign in again.")
+    if not user.email_verified_at:
+        raise AppError(403, "EMAIL_NOT_VERIFIED", "Verify your email address before continuing.")
+    return AuthContext(user_id=user.id, session_id=session.id, email=user.email)
+
+
+async def require_auth_context(
+    request: Request, authorization: str | None = Header(default=None)
+) -> AuthContext:
+    context = await get_optional_auth_context(request, authorization)
+    if context is None:
+        raise AppError(401, "AUTH_REQUIRED", "Sign in to continue.")
+    return context
