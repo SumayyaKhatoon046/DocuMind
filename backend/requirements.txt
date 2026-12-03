@@ -24,6 +24,9 @@ psycopg[binary]==3.3.9    # PostgreSQL/Neon driver (binary wheels, no system lib
 psycopg-pool==3.3.3       # async connection pool for psycopg 3
 email-validator==2.4.0    # normalized email validation (syntax only, no DNS lookup)
 
+# --- production server ---
+gunicorn==23.0.0
+
 # --- testing ---
 pytest==9.2.0
 httpx==0.29.0

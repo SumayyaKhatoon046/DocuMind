@@ -22,11 +22,17 @@ def _link(base_url: str, token: str) -> str:
 
 
 class EmailSender:
+    """EmailProvider interface: both methods return whether a message was handed off."""
+
     def send_verification(self, email: str, token: str, settings: Settings) -> bool:
         raise NotImplementedError
 
     def send_password_reset(self, email: str, token: str, settings: Settings) -> bool:
         raise NotImplementedError
+
+
+# Public name used by the Day 3 configuration/docs. Same interface as EmailSender.
+EmailProvider = EmailSender
 
 
 class NoopEmailSender(EmailSender):
@@ -124,7 +130,37 @@ class ResendEmailSender(EmailSender):
             return False
 
 
+class ConsoleEmailSender(EmailSender):
+    """Development-only console transport.
+
+    Raw links are printed ONLY when DEV_PRINT_EMAIL_TOKENS=true and settings validation has
+    already refused that flag in production. With the flag off, the message is acknowledged
+    without revealing a token, so logs stay safe by default.
+    """
+
+    def send_verification(self, email: str, token: str, settings: Settings) -> bool:
+        return self._emit("verification", token, settings)
+
+    def send_password_reset(self, email: str, token: str, settings: Settings) -> bool:
+        return self._emit("password reset", token, settings)
+
+    @staticmethod
+    def _emit(kind: str, token: str, settings: Settings) -> bool:
+        if settings.dev_print_email_tokens and not settings.is_production:
+            logger.info("DEV ONLY: %s link: %s", kind, _link(
+                settings.email_verification_base_url
+                if kind == "verification"
+                else settings.password_reset_base_url,
+                token,
+            ))
+        else:
+            logger.info("DEV console provider prepared a %s message (token withheld).", kind)
+        return True
+
+
 def build_email_sender(settings: Settings) -> EmailSender:
+    if settings.email_provider == "console" and not settings.is_production:
+        return ConsoleEmailSender()
     if settings.email_provider == "smtp" and settings.smtp_host:
         return SmtpEmailSender()
     if settings.email_provider == "resend" and settings.resend_api_key and settings.email_from:

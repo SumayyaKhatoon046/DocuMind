@@ -492,6 +492,24 @@ def test_production_signup_hides_verification_token_and_uses_secure_cookies(auth
     assert "samesite=lax" in refresh_cookie and "path=/auth" in refresh_cookie
 
 
+def test_refresh_cookie_path_follows_the_api_rewrite_setting(auth_api):
+    """The Vercel rewrite serves the API under /api, so the cookie must use that same path."""
+    client = auth_api(REFRESH_COOKIE_PATH="/api/auth")
+    client.get("/auth/csrf")
+
+    r = auth_post(client, "/auth/signup", email="rewrite@example.com", password=PASSWORD)
+    assert r.status_code == 201, r.text
+    issued = [h for h in r.headers.get_list("set-cookie") if "documind_refresh=" in h.lower()]
+    assert issued, r.headers.get_list("set-cookie")
+    assert "path=/api/auth" in issued[0].lower()
+
+    r = auth_post(client, "/auth/logout")
+    assert r.status_code == 200, r.text
+    cleared = [h for h in r.headers.get_list("set-cookie") if "documind_refresh=" in h.lower()]
+    assert cleared, r.headers.get_list("set-cookie")
+    assert "path=/api/auth" in cleared[0].lower()
+
+
 def test_production_requires_authentication_for_document_routes(auth_api, make_client, monkeypatch):
     dev = auth_api()
     session = bootstrap(dev, "prod@example.com")
@@ -512,6 +530,16 @@ def test_production_requires_authentication_for_document_routes(auth_api, make_c
         monkeypatch.setenv(name, value)
     prod = make_client(key="k" * 48, origins="https://app.example.com")
     prod.app.state.auth_repository = repository
+    # TestClient does not run lifespan. Without a repository the route would lazily build the
+    # PostgreSQL one and try to reach the fake DSN above (503), which is correct product
+    # behaviour for production. Inject an in-memory document store to test the auth gate only.
+    from app.services.document_repo import MemoryDocumentRepository
+    from app.storage.artifacts import LocalArtifactStore
+
+    prod.app.state.document_repository = MemoryDocumentRepository()
+    # Production correctly refuses the local artifact store (STORAGE_BACKEND_UNSAFE). This test
+    # is about authentication, so inject the dev store instead of configuring real R2.
+    prod.app.state.artifact_store = LocalArtifactStore()
 
     headers = {"X-Session-ID": session["session_id"]}
     r = prod.get("/documents", headers=headers)

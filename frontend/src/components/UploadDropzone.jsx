@@ -40,24 +40,47 @@ export default function UploadDropzone({ onFiles, uploading, progress }) {
           setDragging(false);
           if (!uploading) handle(e.dataTransfer.files);
         }}
-        className={`flex cursor-pointer flex-col items-center gap-2 border border-dashed px-5 py-8 text-center ${
-          dragging ? "border-teal bg-teal/10" : "border-ink-soft bg-white/60"
-        } ${uploading ? "cursor-wait opacity-70" : ""}`}
+        className={`group flex cursor-pointer flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed px-5 py-10 text-center transition-all duration-200 sm:px-6 sm:py-12 ${
+          dragging
+            ? "border-gold bg-gold/10 shadow-[0_0_0_4px_rgba(232,201,130,0.08)]"
+            : "border-home-border bg-bg/40 hover:border-gold/60 hover:bg-elevated/40"
+        } ${uploading ? "cursor-wait opacity-80" : ""}`}
       >
-        {uploading ? (
-          <LoaderCircle className="h-6 w-6 animate-spin text-ink-soft" aria-hidden="true" />
-        ) : (
-          <Upload className="h-6 w-6 text-ink-soft" aria-hidden="true" />
-        )}
-        <p className="font-medium">
-          {uploading ? `Uploading… ${progress}%` : "Drop PDF or DOCX files here, or click to choose"}
-        </p>
-        <p className="text-sm text-ink-soft">
-          Up to {MAX_FILES} files, {MAX_FILE_MB} MB each. Scanned (image-only) PDFs are not supported.
-        </p>
+        <span
+          className={`flex h-14 w-14 items-center justify-center rounded-2xl border transition-colors ${
+            dragging
+              ? "border-gold/50 bg-gold/10 text-gold"
+              : "border-home-border bg-card text-gold group-hover:border-gold/40"
+          }`}
+        >
+          {uploading ? (
+            <LoaderCircle className="h-6 w-6 animate-spin" aria-hidden="true" />
+          ) : (
+            <Upload className="h-6 w-6" aria-hidden="true" />
+          )}
+        </span>
+
+        <div>
+          <p className="text-base font-semibold text-home-text">
+            {uploading ? `Uploading… ${progress}%` : "Drop PDF or DOCX files here, or click to choose"}
+          </p>
+          <p className="mt-1 text-sm leading-relaxed text-home-muted">
+            Up to {MAX_FILES} files, {MAX_FILE_MB} MB each. Scanned (image-only) PDFs are not supported.
+          </p>
+        </div>
+
         {uploading && (
-          <div className="mt-1 h-1.5 w-full max-w-xs bg-line" role="progressbar" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>
-            <div className="h-full bg-teal" style={{ width: `${progress}%` }} />
+          <div
+            className="mt-1 h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-home-border/60"
+            role="progressbar"
+            aria-valuenow={progress}
+            aria-valuemin={0}
+            aria-valuemax={100}
+          >
+            <div
+              className="h-full rounded-full bg-gold transition-[width] duration-300"
+              style={{ width: `${progress}%` }}
+            />
           </div>
         )}
       </div>
@@ -71,7 +94,7 @@ export default function UploadDropzone({ onFiles, uploading, progress }) {
         onChange={(e) => handle(e.target.files)}
       />
       {problem && (
-        <p role="alert" className="mt-2 text-sm text-brick">
+        <p role="alert" className="mt-2 text-sm text-[#F3B4A8]">
           {problem}
         </p>
       )}

@@ -13,7 +13,9 @@ node_modules/
 dist/
 
 # runtime data (uploaded files and indexes) - never commit
+# The Python package itself must ship: artifacts.py imports keys.py and r2.py in production.
 backend/app/storage/*
+!backend/app/storage/*.py
 !backend/app/storage/.gitkeep
 
 # os/editor

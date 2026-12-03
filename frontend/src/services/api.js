@@ -1,6 +1,9 @@
 import axios from "axios";
-import { getSessionId } from "../utils/session.js";
-import { getAccessToken } from "./authToken.js";
+import { getSessionId, setSessionId } from "../utils/session.js";
+import { clearAccessToken, getAccessToken, setAccessToken } from "./authToken.js";
+import { CSRF_HEADER, ensureCsrf, getCsrfToken } from "./csrf.js";
+import { createSingleFlight } from "./singleFlight.js";
+import { shouldAttemptRefresh, shouldClearAuthOnUnauthorized } from "./refreshToken.js";
 import { createWakeController } from "./wake.js";
 
 // Vite copies VITE_API_BASE_URL into the built files WHILE BUILDING. Changing it on the host
@@ -61,6 +64,76 @@ api.interceptors.request.use(async (config) => {
   return config;
 });
 
+// ---- Auth: single-flight refresh + retry-once on 401 ----
+export const LOGIN_PATH = "/login";
+const refreshFlight = createSingleFlight();
+let onAuthFailure = null;
+let navigateToLogin = null;
+
+/** AuthContext registers a callback to clear React auth state when a session dies. */
+export function setOnAuthFailure(fn) {
+  onAuthFailure = typeof fn === "function" ? fn : null;
+}
+
+/** AuthContext registers a router navigate so redirects don't full-reload. */
+export function setNavigateToLogin(fn) {
+  navigateToLogin = typeof fn === "function" ? fn : null;
+}
+
+function goToLogin() {
+  try {
+    if (navigateToLogin) {
+      navigateToLogin(LOGIN_PATH);
+      return;
+    }
+    if (typeof window !== "undefined" && window.location && typeof window.location.assign === "function") {
+      window.location.assign(LOGIN_PATH);
+    }
+  } catch {
+    /* never let a redirect throw break error propagation */
+  }
+}
+
+/** Clear in-memory auth + notify + redirect to /login. */
+export function handleAuthFailure() {
+  clearAccessToken();
+  try {
+    onAuthFailure?.();
+  } catch {
+    /* a misbehaving listener must not break error propagation */
+  }
+  goToLogin();
+}
+
+/**
+ * Refresh the access token once. Concurrent callers share ONE in-flight /auth/refresh.
+ * CSRF double-submit + credentials are handled by the shared `api`. The HttpOnly refresh
+ * cookie is sent automatically; JS never reads it. No infinite retry.
+ */
+export async function refreshAccessToken() {
+  return refreshFlight.run(async () => {
+    try {
+      let csrf = null;
+      try {
+        csrf = await ensureCsrf(api);
+      } catch {
+        csrf = getCsrfToken();
+      }
+      const { data } = await api.post("/auth/refresh", {}, {
+        headers: { [CSRF_HEADER]: csrf },
+        _skipAuthRetry: true,
+      });
+      if (!data?.access_token) throw new Error("Refresh did not return an access token.");
+      setAccessToken(data.access_token); // in memory only
+      if (data?.session_id) setSessionId(data.session_id);
+      return data;
+    } catch (err) {
+      clearAccessToken();
+      throw err;
+    }
+  });
+}
+
 // Any answer from the server (even an error answer) proves it is awake.
 api.interceptors.response.use(
   (response) => {
@@ -68,9 +141,28 @@ api.interceptors.response.use(
     return response;
   },
   (error) => {
+    const config = error?.config;
     if (error?.response && !isWakingError(error)) wake.markAlive();
     // No answer to a real request (not the wake-up ping itself): do not trust the last "alive".
-    else if (isWakingError(error) && !error?.config?.skipWake) wake.markStale();
+    else if (isWakingError(error) && !config?.skipWake) wake.markStale();
+
+    // On a 401 for a protected resource: one single-flight refresh, then retry ONCE.
+    if (shouldAttemptRefresh(error)) {
+      return (async () => {
+        try {
+          await refreshAccessToken();
+        } catch {
+          handleAuthFailure();
+          return Promise.reject(error);
+        }
+        config._retriedAfterRefresh = true; // guard against infinite loops
+        // Retry once; request interceptor re-applies X-Session-ID + the NEW Bearer token.
+        return api.request(config);
+      })();
+    }
+
+    // Retry-after-refresh still unauthorized -> auth is dead.
+    if (shouldClearAuthOnUnauthorized(error)) handleAuthFailure();
     return Promise.reject(error);
   }
 );

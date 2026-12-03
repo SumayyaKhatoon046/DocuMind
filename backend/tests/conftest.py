@@ -12,7 +12,10 @@ def make_client(monkeypatch, tmp_path):
         monkeypatch.setenv("STORAGE_DIR", str(tmp_path))
         monkeypatch.setenv("ALLOWED_ORIGINS", origins)
         if key is None:
-            monkeypatch.delenv("INDEX_SIGNING_KEY", raising=False)
+            # Force "missing" even when a developer's backend/.env defines a key. Deleting the
+            # env var is not enough: pydantic-settings falls back to the dotenv file. An empty
+            # env var still wins over dotenv and key_status() treats it as missing.
+            monkeypatch.setenv("INDEX_SIGNING_KEY", "")
         else:
             monkeypatch.setenv("INDEX_SIGNING_KEY", key)
         get_settings.cache_clear()

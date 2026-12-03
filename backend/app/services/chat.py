@@ -15,6 +15,7 @@ from app.rag import embeddings, generation, vector_store
 from app.schemas import ChatResponse, DocumentStatus, SourceOut
 from app.services import documents as document_service
 from app.services.locks import session_lock
+from app.storage.artifacts import ArtifactStore, LocalArtifactStore
 
 logger = logging.getLogger("documind")
 
@@ -57,9 +58,11 @@ def _embedding_failure(exc: PipelineError) -> AppError:
     return generation.map_gemini_failure(500)  # service error / bad response -> AI_SERVICE_ERROR
 
 
-def _ready_documents(session_id: str) -> dict:
+def _ready_documents(
+    session_id: str, *, user_id: str | None = None, artifact_store: ArtifactStore | None = None
+) -> dict:
     """{document_id: DocumentOut} for documents that are fully processed (status ready)."""
-    docs = document_service.list_documents(session_id)
+    docs = document_service.list_documents(session_id, user_id=user_id, artifact_store=artifact_store)
     ready = {d.document_id: d for d in docs if d.status == DocumentStatus.READY}
     if ready:
         return ready
@@ -75,7 +78,13 @@ def _ready_documents(session_id: str) -> dict:
 
 
 # --------------------------------------------------------------------------- retrieval
-def retrieve(session_id: str, question: str) -> list[dict]:
+def retrieve(
+    session_id: str,
+    question: str,
+    *,
+    user_id: str | None = None,
+    artifact_store: ArtifactStore | None = None,
+) -> list[dict]:
     """Find the chunks most relevant to the question.
 
     Returns up to TOP_K dicts: document_id, filename, page, chunk_index, text, score (best first).
@@ -83,11 +92,13 @@ def retrieve(session_id: str, question: str) -> list[dict]:
     returned, so text of a deleted document can never reach Gemini even if it lingered.
     """
     settings = get_settings()
+    artifacts = artifact_store or LocalArtifactStore()
 
     # Read the document list and the index under ONE lock hold, so a delete cannot slip in
     # between and leave us with a list and an index that disagree. (The lock is re-entrant.)
     with session_lock(session_id):
-        ready = _ready_documents(session_id)
+        artifacts.ensure_session(session_id, user_id)
+        ready = _ready_documents(session_id, user_id=user_id, artifact_store=artifacts)
         store = vector_store.load_for_search(session_id)  # signature + consistency checks
     if store is None or store.index.ntotal == 0:
         raise AppError(
@@ -155,9 +166,15 @@ def build_sources(chunks: list[dict]) -> list[SourceOut]:
 
 
 # --------------------------------------------------------------------------- main entry
-def answer_question(session_id: str, question: str) -> ChatResponse:
+def answer_question(
+    session_id: str,
+    question: str,
+    *,
+    user_id: str | None = None,
+    artifact_store: ArtifactStore | None = None,
+) -> ChatResponse:
     embeddings.ensure_configured()  # 503 right away if GOOGLE_API_KEY is missing
-    chunks = retrieve(session_id, question)
+    chunks = retrieve(session_id, question, user_id=user_id, artifact_store=artifact_store)
 
     if not chunks:
         # Nothing in the documents is close enough to the question. No point (or cost) in

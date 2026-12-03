@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+
 from app.api import auth, chat, documents, health
 from app.auth.email import build_email_sender
 from app.auth.repository import build_repository
@@ -13,6 +14,8 @@ from app.errors import register_error_handlers
 from app.logging_config import configure_logging
 from app.security.body_limit import BodySizeLimitMiddleware
 from app.security.rate_limit import RateLimiter
+from app.security.headers import SecurityHeadersMiddleware
+from app.services.document_repo import build_document_repository
 from app.startup_checks import run_startup_checks
 
 logger = logging.getLogger("documind")
@@ -25,12 +28,15 @@ async def lifespan(app: FastAPI):
     settings = get_settings()
     run_startup_checks(settings)
     repository = build_repository(settings)
+    document_repository = build_document_repository(settings)
     app.state.auth_repository = repository
+    app.state.document_repository = document_repository
     app.state.email_sender = build_email_sender(settings)
     try:
         yield
     finally:
         await repository.close()
+        await document_repository.close()
 
 
 def create_app() -> FastAPI:
@@ -88,6 +94,8 @@ def create_app() -> FastAPI:
         max_body_bytes=settings.max_request_body_bytes,
         path_limits={"/chat": settings.max_chat_body_bytes, **auth_path_limits},
     )
+    if settings.is_production:
+        app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.origins_list,

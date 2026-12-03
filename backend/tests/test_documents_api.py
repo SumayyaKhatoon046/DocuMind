@@ -179,11 +179,11 @@ def test_concurrent_uploads_never_exceed_document_limit(make_api, new_session, m
     calls = 0
     real_list = service.list_documents
 
-    def gated_list(session_id):
+    def gated_list(session_id, **kwargs):
         nonlocal calls
         calls += 1
         gate.wait()  # all four requests pass the unlocked pre-check together
-        return real_list(session_id)
+        return real_list(session_id, **kwargs)
 
     monkeypatch.setattr(service, "list_documents", gated_list)
 

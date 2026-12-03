@@ -89,7 +89,17 @@ def extract_docx(path: Path, max_chars: int) -> list[TextUnit]:
             elif tag == "tbl":
                 texts = []
                 for row in Table(child, doc).rows:
-                    cells = [c.text.strip() for c in row.cells if c.text.strip()]
+                    # Merged cells are repeated by python-docx `row.cells`; emit each once.
+                    cells = []
+                    seen_tc: set[int] = set()
+                    for cell in row.cells:
+                        key = id(cell._tc)
+                        if key in seen_tc:
+                            continue
+                        seen_tc.add(key)
+                        cell_text = cell.text.strip()
+                        if cell_text:
+                            cells.append(cell_text)
                     texts.append(" | ".join(cells))
             else:
                 continue

@@ -9,15 +9,14 @@ import asyncio
 import logging
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Literal, Protocol
 
 from app.config import Settings, is_placeholder_database_url
 from app.errors import AppError
+from app.migrations import run_migrations
 
 logger = logging.getLogger("documind")
 
-MIGRATION_PATH = Path(__file__).resolve().parents[2] / "migrations" / "001_auth.sql"
 EMAIL_KINDS = ("verify_email", "password_reset")
 
 
@@ -136,6 +135,8 @@ class AuthRepository(Protocol):
     async def consume_email_token(self, token_hash: str, kind: str, at: str) -> str | None: ...
 
     async def delete_email_tokens(self, user_id: str, kind: str) -> None: ...
+
+    async def ping(self) -> None: ...
 
     async def close(self) -> None: ...
 
@@ -297,6 +298,9 @@ class MemoryAuthRepository:
                 if record.user_id == user_id and record.kind == kind and not record.consumed_at:
                     self._email_tokens.pop(token_hash, None)
 
+    async def ping(self) -> None:
+        return None
+
     async def close(self) -> None:
         return None
 
@@ -305,8 +309,10 @@ class MemoryAuthRepository:
 class PostgresAuthRepository:
     """Real PostgreSQL repository. Schema is created idempotently on first connection."""
 
-    def __init__(self, dsn: str) -> None:
+    def __init__(self, dsn: str, migration_dsn: str | None = None) -> None:
         self._dsn = dsn
+        # Neon pooler URLs are for short app queries; migrations use the direct endpoint.
+        self._migration_dsn = migration_dsn or dsn
         self._pool = None
         self._lock = asyncio.Lock()
 
@@ -314,13 +320,13 @@ class PostgresAuthRepository:
         if self._pool is None:
             async with self._lock:
                 if self._pool is None:
+                    import psycopg
                     from psycopg_pool import AsyncConnectionPool
 
                     pool = AsyncConnectionPool(conninfo=self._dsn, min_size=1, max_size=5, open=False)
                     await pool.open()
-                    sql = MIGRATION_PATH.read_text(encoding="utf-8")
-                    async with pool.connection() as conn:
-                        await conn.execute(sql)
+                    async with await psycopg.AsyncConnection.connect(self._migration_dsn) as conn:
+                        await run_migrations(conn)
                     self._pool = pool
         return self._pool
 
@@ -607,6 +613,11 @@ class PostgresAuthRepository:
                 (user_id, kind),
             )
 
+    async def ping(self) -> None:
+        pool = await self._get_pool()
+        async with pool.connection() as conn:
+            await conn.execute("SELECT 1")
+
     async def close(self) -> None:
         if self._pool is not None:
             await self._pool.close()
@@ -615,9 +626,10 @@ class PostgresAuthRepository:
 
 def dict_row():
     # Imported lazily so the module can be inspected without the database extra installed.
+    # psycopg calls a row factory with the cursor, so the factory itself must be returned.
     from psycopg.rows import dict_row as _dict_row
 
-    return _dict_row()
+    return _dict_row
 
 
 def build_repository(settings: Settings) -> AuthRepository:
@@ -630,7 +642,7 @@ def build_repository(settings: Settings) -> AuthRepository:
                 "DATABASE_NOT_CONFIGURED",
                 "DATABASE_URL is still a placeholder. The administrator must set a real connection string.",
             )
-        return PostgresAuthRepository(dsn)
+        return PostgresAuthRepository(dsn, settings.database_url_direct.strip() or None)
     if settings.is_production:
         raise AppError(
             503,

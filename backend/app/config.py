@@ -3,7 +3,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import field_validator, model_validator
+from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -32,7 +32,10 @@ class Settings(BaseSettings):
 
     # --- Phase 1 ---
     app_version: str = "1.0.0"
-    allowed_origins: str = "http://localhost:5173"
+    allowed_origins: str = Field(
+        default="http://localhost:5173",
+        validation_alias=AliasChoices("ALLOWED_ORIGINS", "FRONTEND_ORIGIN"),
+    )
     index_signing_key: str = ""
     storage_dir: str = ""  # empty -> backend/app/storage
 
@@ -40,7 +43,9 @@ class Settings(BaseSettings):
     # "development" (default) is relaxed and friendly for local work.
     # "production" turns on the startup checks, hides /docs, and writes JSON logs.
     # A typo such as "prod" is rejected on purpose: it must never silently run as development.
-    app_env: Literal["development", "production"] = "development"
+    app_env: Literal["development", "production"] = Field(
+        default="development", validation_alias=AliasChoices("APP_ENV", "ENV")
+    )
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     # Chat and uploads both cost Gemini quota. The first limit is per session; the second is
     # ONE shared ceiling for everybody together (a session ID is self-made, so a per-session
@@ -49,7 +54,9 @@ class Settings(BaseSettings):
     global_ai_rate_limit_per_minute: int = 60
 
     # --- Phase 2: Gemini embeddings (the key stays in the backend, never in the frontend) ---
-    google_api_key: str = ""
+    google_api_key: str = Field(
+        default="", validation_alias=AliasChoices("GOOGLE_API_KEY", "GEMINI_API_KEY")
+    )
     gemini_embedding_model: str = "gemini-embedding-001"
     # 768 keeps memory small on a free server. The model supports 768 / 1536 / 3072.
     # Changing this later makes old indexes unusable (the dimension check will tell you).
@@ -100,10 +107,17 @@ class Settings(BaseSettings):
     # PostgreSQL/Neon connection string. Required in production; when it is empty in
     # development the API uses a PROCESS-LOCAL repository that disappears on restart.
     database_url: str = ""
+    # Optional DIRECT (non-pooled) Neon URL. When set, migrations use it and the app keeps
+    # using the pooled DATABASE_URL. Never required for local development.
+    database_url_direct: str = ""
     # Secret for signing short-lived access tokens (HS256). Never sent to the browser.
     jwt_secret: str = ""
     access_token_ttl_minutes: int = 15
     refresh_token_ttl_days: int = 30
+    # Browser path for the refresh cookie. The default matches the API served at /auth.
+    # Behind a same-origin proxy that prefixes /api (the Vercel rewrite), set this to
+    # /api/auth so the browser actually sends the cookie back on refresh and logout.
+    refresh_cookie_path: str = "/auth"
     email_token_ttl_hours: int = 24
     password_reset_ttl_minutes: int = 30
     # Auth endpoints are expensive (argon2 + email), so they get their own in-memory limits.
@@ -113,7 +127,10 @@ class Settings(BaseSettings):
     # Email delivery. No provider is configured by default: signup still works locally, but
     # the response says plainly that no verification email was sent. Production startup
     # refuses to run until a real provider is configured.
-    email_provider: Literal["", "smtp", "resend"] = ""
+    email_provider: Literal["", "smtp", "resend", "console"] = ""
+    # Explicit opt-in for a development-only console provider to print raw links. It is
+    # refused in production and never enabled by an .env.example placeholder.
+    dev_print_email_tokens: bool = False
     smtp_host: str = ""
     smtp_port: int = 587
     smtp_username: str = ""
@@ -125,6 +142,19 @@ class Settings(BaseSettings):
     # Where the emailed links point. Must be HTTPS in production.
     email_verification_base_url: str = "http://localhost:5173/verify-email"
     password_reset_base_url: str = "http://localhost:5173/reset-password"
+
+    # --- Day 3: object storage. Free-tier production (Render Free) uses temporary local
+    # disk: set STORAGE_BACKEND=local and STORAGE_DIR=/tmp/documind. Uploads, chunks and
+    # search indexes are lost on restart, redeploy or idle spin-down; accounts and sessions
+    # stay in PostgreSQL/Neon. "r2" is optional for a paid persistent object-store setup. ---
+    storage_backend: Literal["local", "r2"] = "local"
+    r2_account_id: str = ""
+    r2_access_key_id: str = ""
+    r2_secret_access_key: str = ""
+    r2_bucket: str = ""
+    r2_endpoint: str = ""  # e.g. https://<account-id>.r2.cloudflarestorage.com
+    r2_region: str = "auto"
+    r2_request_timeout_seconds: float = 15.0
 
     @field_validator("app_env", mode="before")
     @classmethod
@@ -164,6 +194,14 @@ class Settings(BaseSettings):
             raise ValueError("The auth rate limits (per minute) must be at least 1.")
         if not 1 <= self.smtp_port <= 65535:
             raise ValueError("SMTP_PORT must be a valid TCP port.")
+        if self.r2_request_timeout_seconds <= 0:
+            raise ValueError("R2_REQUEST_TIMEOUT_SECONDS must be greater than 0.")
+        if self.is_production and (
+            self.email_provider == "console" or self.dev_print_email_tokens
+        ):
+            raise ValueError(
+                "The development console email provider and raw-token printing are forbidden in production."
+            )
         return self
 
     @property

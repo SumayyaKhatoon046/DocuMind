@@ -6,24 +6,24 @@ import { citationLabel } from "../utils/citations.js";
 export default function SourceList({ sources }) {
   if (!sources || sources.length === 0) return null;
   return (
-    <div className="mt-3 border-t border-line pt-2">
-      <p className="text-xs font-medium uppercase tracking-wide text-ink-soft">Sources</p>
+    <div className="mt-4 border-t border-home-border/70 pt-3">
+      <p className="text-xs font-semibold uppercase tracking-[0.16em] text-gold">Sources</p>
       <ul className="mt-1">
         {sources.map((s, i) => (
           <li key={`${s.document_id}-${s.page ?? s.section ?? "x"}-${i}`}>
             <details className="group">
-              <summary className="flex cursor-pointer list-none items-start gap-2 py-1 text-sm [&::-webkit-details-marker]:hidden">
+              <summary className="flex cursor-pointer list-none items-start gap-2 rounded-lg px-1 py-1.5 text-sm text-home-text transition-colors hover:bg-elevated/50 [&::-webkit-details-marker]:hidden">
                 <ChevronRight
-                  className="mt-0.5 h-4 w-4 shrink-0 text-ink-soft transition-transform group-open:rotate-90"
+                  className="mt-0.5 h-4 w-4 shrink-0 text-gold transition-transform group-open:rotate-90"
                   aria-hidden="true"
                 />
-                <FileText className="mt-0.5 h-4 w-4 shrink-0 text-ink-soft" aria-hidden="true" />
+                <FileText className="mt-0.5 h-4 w-4 shrink-0 text-home-muted" aria-hidden="true" />
                 <span className="min-w-0 break-words">
                   <span>{citationLabel(s)}</span>
                 </span>
               </summary>
               {/* React escapes this text, so document content can never run as HTML. */}
-              <blockquote className="mb-2 ml-10 border-l-2 border-line pl-3 text-sm text-ink-soft break-words">
+              <blockquote className="mb-2 ml-10 rounded-r-lg border-l-2 border-gold/40 bg-bg/40 py-2 pl-3 pr-2 text-sm leading-relaxed text-home-muted break-words">
                 {s.snippet}
               </blockquote>
             </details>

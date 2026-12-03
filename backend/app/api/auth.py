@@ -43,7 +43,8 @@ def _set_refresh_cookie(response: Response, raw_token: str) -> None:
         httponly=True,
         secure=settings.refresh_cookie_secure,
         samesite="lax",
-        path="/auth",  # the browser never sends this cookie to document endpoints
+        # Narrow path: the browser never sends this cookie to document endpoints.
+        path=settings.refresh_cookie_path,
     )
 
 
@@ -51,7 +52,7 @@ def _delete_refresh_cookie(response: Response) -> None:
     settings = get_settings()
     response.delete_cookie(
         tokens.REFRESH_COOKIE,
-        path="/auth",
+        path=settings.refresh_cookie_path,
         secure=settings.refresh_cookie_secure,
         samesite="lax",
     )

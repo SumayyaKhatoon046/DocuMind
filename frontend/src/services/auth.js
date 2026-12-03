@@ -1,33 +1,18 @@
-import { api } from "./api.js";
+import { api, refreshAccessToken } from "./api.js";
 import { clearAccessToken, setAccessToken } from "./authToken.js";
 import { setSessionId } from "../utils/session.js";
+import { CSRF_HEADER, ensureCsrf, getCsrfToken } from "./csrf.js";
 
-const CSRF_COOKIE = "documind_csrf";
-const CSRF_HEADER = "X-CSRF-Token";
+// Re-export CSRF helper (name preserved).
+export { getCsrfToken };
 
-// The refresh token is HttpOnly; JavaScript only sees the readable CSRF cookie.
-function readCookie(name) {
-  if (typeof document === "undefined" || !document.cookie) return null;
-  const prefix = `${name}=`;
-  const item = document.cookie.split(";").map((part) => part.trim()).find((part) => part.startsWith(prefix));
-  return item ? decodeURIComponent(item.slice(prefix.length)) : null;
-}
-
-export function getCsrfToken() {
-  return readCookie(CSRF_COOKIE);
-}
-
-async function ensureCsrf() {
-  if (!getCsrfToken()) await api.get("/auth/csrf");
-  return getCsrfToken();
-}
-
-async function authPost(path, body = {}) {
-  const csrf = await ensureCsrf();
-  const { data } = await api.post(path, body, { headers: { [CSRF_HEADER]: csrf } });
+async function authPost(path, body = {}, config = {}) {
+  const csrf = await ensureCsrf(api);
+  const { data } = await api.post(path, body, { ...config, headers: { [CSRF_HEADER]: csrf, ...(config.headers || {}) } });
   return data;
 }
 
+// Put a backend session response into MEMORY (access token) + session id. Nothing in localStorage.
 function applySession(data) {
   if (data?.access_token) setAccessToken(data.access_token);
   if (data?.session_id) setSessionId(data.session_id);
@@ -35,7 +20,10 @@ function applySession(data) {
 }
 
 export async function signup(email, password) {
-  return applySession(await authPost("/auth/signup", { email, password }));
+  // P3: signup does NOT authenticate. The backend returns a session, but email is NOT
+  // verified; we must NOT store an in-memory access token / session id or imply
+  // `isAuthenticated`. Just return the backend response; caller routes to verify-email.
+  return authPost("/auth/signup", { email, password });
 }
 
 export async function verifyEmail(token) {
@@ -58,8 +46,9 @@ export async function resetPassword(token, password) {
   return authPost("/auth/reset-password", { token, password });
 }
 
+/** Single-flight refresh (shared with the API client's 401 handling). */
 export async function refreshSession() {
-  return applySession(await authPost("/auth/refresh"));
+  return refreshAccessToken();
 }
 
 export async function logout() {

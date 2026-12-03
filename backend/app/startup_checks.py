@@ -10,6 +10,7 @@ import tempfile
 from urllib.parse import urlsplit
 
 from app.config import Settings, is_placeholder_database_url
+from app.migrations import MigrationError, validate_database_url
 from app.rag.embeddings import is_configured
 from app.security.integrity import key_status
 
@@ -49,6 +50,17 @@ def find_production_problems(settings: Settings) -> list[str]:
     # --- Day 2: a deployed app must have a real database, token secret and email provider. ---
     if is_placeholder_database_url(settings.database_url):
         problems.append("DATABASE_URL is missing or still a placeholder (PostgreSQL/Neon is required).")
+    else:
+        for name, value in (
+            ("DATABASE_URL", settings.database_url),
+            ("DATABASE_URL_DIRECT", settings.database_url_direct),
+        ):
+            if not value.strip():
+                continue
+            try:
+                validate_database_url(value, allow_local=True)
+            except MigrationError as exc:
+                problems.append(f"{name}: {exc}")
     if _missing_or_placeholder(settings.jwt_secret) or len(settings.jwt_secret.strip()) < 32:
         problems.append("JWT_SECRET is missing, still the placeholder, or shorter than 32 characters.")
     if not settings.email_provider:
@@ -100,7 +112,40 @@ def find_production_problems(settings: Settings) -> list[str]:
         problems.append(
             "The storage folder cannot be written to. Check STORAGE_DIR (and that your disk is mounted there)."
         )
+    if settings.storage_backend == "r2":
+        missing = [
+            name
+            for name, value in (
+                ("R2_ACCOUNT_ID", settings.r2_account_id),
+                ("R2_ACCESS_KEY_ID", settings.r2_access_key_id),
+                ("R2_SECRET_ACCESS_KEY", settings.r2_secret_access_key),
+                ("R2_BUCKET", settings.r2_bucket),
+            )
+            if _missing_or_placeholder(value)
+        ]
+        if missing:
+            problems.append("R2 storage is selected but missing: " + ", ".join(missing) + ".")
+        if settings.r2_endpoint and not settings.r2_endpoint.startswith("https://"):
+            problems.append("R2_ENDPOINT must use https://.")
     return problems
+
+
+def find_production_warnings(settings: Settings) -> list[str]:
+    """Non-blocking advisories for an accepted (but limited) production setup.
+
+    These are deliberately separate from `find_production_problems`: a warning means "the
+    server will run", not "the configuration is wrong". The free-tier deployment intentionally
+    uses temporary local storage, so the operator is told exactly what that costs.
+    """
+    warnings: list[str] = []
+    if settings.storage_backend == "local":
+        warnings.append(
+            "STORAGE_BACKEND=local: uploaded files, document lists, chunks and search indexes "
+            "are kept on the server's temporary disk. They are lost on every restart, redeploy, "
+            "crash or free-instance spin-down. Accounts, sessions and ownership records in "
+            "PostgreSQL are NOT affected, but users must re-upload their documents."
+        )
+    return warnings
 
 
 def run_startup_checks(settings: Settings) -> None:
@@ -133,6 +178,10 @@ def run_startup_checks(settings: Settings) -> None:
         return
 
     problems = find_production_problems(settings)
+    for warning in find_production_warnings(settings):
+        logger.warning("Startup warning: %s", warning)
+    if all(_is_local(o) for o in settings.origins_list):
+        logger.warning("ALLOWED_ORIGINS only contains localhost. A deployed frontend will be blocked by CORS.")
     if problems:
         for problem in problems:
             logger.critical("Startup check failed: %s", problem)
@@ -140,9 +189,4 @@ def run_startup_checks(settings: Settings) -> None:
             "DocuMind will not start in production (APP_ENV=production) because of "
             f"{len(problems)} configuration problem(s):\n  - " + "\n  - ".join(problems)
         )
-
-    # Not fatal, but almost certainly a mistake: only localhost origins means a deployed
-    # frontend will be blocked by CORS.
-    if all(_is_local(o) for o in settings.origins_list):
-        logger.warning("ALLOWED_ORIGINS only contains localhost. A deployed frontend will be blocked by CORS.")
     logger.info("Startup checks passed (APP_ENV=production, version %s).", settings.app_version)

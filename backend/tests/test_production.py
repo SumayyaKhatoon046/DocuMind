@@ -17,7 +17,11 @@ from app.config import Settings, get_settings
 from app.errors import AppError
 from app.logging_config import JsonFormatter, configure_logging, scrub
 from app.security.rate_limit import RateLimiter
-from app.startup_checks import find_production_problems, run_startup_checks
+from app.startup_checks import (
+    find_production_problems,
+    find_production_warnings,
+    run_startup_checks,
+)
 from tests.helpers import PDF_MIME, make_pdf
 
 GOOD_KEY = "k" * 48
@@ -42,6 +46,13 @@ def prod_env(monkeypatch, tmp_path):
         "EMAIL_FROM": "DocuMind <noreply@example.com>",
         "EMAIL_VERIFICATION_BASE_URL": f"{GOOD_ORIGIN}/verify-email",
         "PASSWORD_RESET_BASE_URL": f"{GOOD_ORIGIN}/reset-password",
+        # Day 3: production cannot rely on ephemeral local disk.
+        "STORAGE_BACKEND": "r2",
+        "R2_ACCOUNT_ID": "account",
+        "R2_ACCESS_KEY_ID": "access-key-not-real",
+        "R2_SECRET_ACCESS_KEY": "secret-not-real",
+        "R2_BUCKET": "documind-bucket",
+        "R2_ENDPOINT": "https://account.r2.cloudflarestorage.com",
     }
     for name, value in values.items():
         monkeypatch.setenv(name, value)
@@ -199,6 +210,55 @@ def test_server_starts_in_production_with_good_config(prod_env):
     with TestClient(create_app()) as client:
         r = client.get("/health")
     assert r.status_code == 200 and r.json()["index_integrity"] == "configured"
+
+
+def test_production_allows_local_storage_backend(prod_env):
+    """Approved free-tier mode: temporary local storage is allowed, with a warning."""
+    prod_env.setenv("STORAGE_BACKEND", "local")
+    settings = fresh_settings()
+    problems = find_production_problems(settings)
+    assert not any("STORAGE_BACKEND=local" in p for p in problems), problems
+    warnings = find_production_warnings(settings)
+    assert any("temporary disk" in w for w in warnings), warnings
+
+
+def test_production_local_storage_warning_is_logged(prod_env, caplog):
+    prod_env.setenv("STORAGE_BACKEND", "local")
+    with caplog.at_level(logging.WARNING, logger="documind"):
+        run_startup_checks(fresh_settings())  # must not raise
+    assert "temporary disk" in caplog.text
+    assert "re-upload" in caplog.text
+
+
+def test_production_local_storage_builds_local_artifact_store(prod_env):
+    prod_env.setenv("STORAGE_BACKEND", "local")
+    from app.storage.artifacts import LocalArtifactStore, build_artifact_store
+
+    assert isinstance(build_artifact_store(fresh_settings()), LocalArtifactStore)
+
+
+def test_server_starts_in_production_with_local_storage(prod_env):
+    prod_env.setenv("STORAGE_BACKEND", "local")
+    get_settings.cache_clear()
+    from app.main import create_app
+
+    with TestClient(create_app()) as client:
+        r = client.get("/health")
+    assert r.status_code == 200 and r.json()["index_integrity"] == "configured"
+
+
+def test_ready_endpoint_reports_not_ready_on_db_failure(make_client, monkeypatch):
+    client = make_client()
+
+    class BrokenRepo:
+        async def ping(self):
+            raise RuntimeError("db down")
+
+    client.app.state.auth_repository = BrokenRepo()
+    client.app.state.document_repository = BrokenRepo()
+    r = client.get("/ready")
+    assert r.status_code == 503
+    assert r.json()["error"]["code"] == "NOT_READY"
 
 
 # ------------------------------------------------------------------------------ docs, CORS

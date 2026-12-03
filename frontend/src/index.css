@@ -8,6 +8,16 @@
   --color-teal: #1f7a73;
   --color-amber: #b9770e;
   --color-brick: #a63d2f;
+  /* Phase 2 Home Page — Dark Teal + Champagne Gold (additive; scoped to .home-dark) */
+  --color-bg: #071b1a;
+  --color-surface: #0b2926;
+  --color-card: #103632;
+  --color-elevated: #16443d;
+  --color-gold: #e8c982;
+  --color-gold-hi: #f4dca5;
+  --color-home-text: #f7f4ec;
+  --color-home-muted: #b9c8c0;
+  --color-home-border: #31534b;
   --font-sans: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
   --font-serif: Georgia, "Iowan Old Style", "Times New Roman", serif;
 }
@@ -19,7 +29,105 @@ body {
   font-family: var(--font-sans);
 }
 
+/* Home Page scope: Dark Teal + Champagne Gold. Does not affect ChatPage/auth. */
+.home-dark {
+  background: var(--color-bg);
+  color: var(--color-home-text);
+  font-family: var(--font-sans);
+  min-height: 100vh;
+}
+.home-dark :focus-visible {
+  outline: 2px solid var(--color-gold);
+  outline-offset: 2px;
+}
+
+/* Chat Page scope: the same Dark Teal + Champagne Gold palette as Home. */
+.chat-dark {
+  background:
+    radial-gradient(1100px 560px at 8% -12%, rgba(232, 201, 130, 0.07), transparent 60%),
+    radial-gradient(900px 520px at 100% 0%, rgba(22, 68, 61, 0.55), transparent 58%),
+    var(--color-bg);
+  color: var(--color-home-text);
+  font-family: var(--font-sans);
+  min-height: 100vh;
+}
+.chat-dark :focus-visible {
+  outline: 2px solid var(--color-gold);
+  outline-offset: 2px;
+}
+.chat-dark ::selection {
+  background: rgba(232, 201, 130, 0.28);
+  color: var(--color-home-text);
+}
+
+/* Auth pages scope: the same Dark Teal + Champagne Gold palette as Home and Chat. */
+.auth-dark {
+  background:
+    radial-gradient(1100px 560px at 50% -18%, rgba(232, 201, 130, 0.08), transparent 60%),
+    radial-gradient(900px 520px at 100% 0%, rgba(22, 68, 61, 0.5), transparent 58%),
+    radial-gradient(800px 500px at 0% 100%, rgba(22, 68, 61, 0.35), transparent 60%),
+    var(--color-bg);
+  color: var(--color-home-text);
+  font-family: var(--font-sans);
+  min-height: 100vh;
+  color-scheme: dark;
+}
+.auth-dark :focus-visible {
+  outline: 2px solid var(--color-gold);
+  outline-offset: 2px;
+}
+.auth-dark ::selection {
+  background: rgba(232, 201, 130, 0.28);
+  color: var(--color-home-text);
+}
+/* Keep browser autofill dark instead of the default light yellow. */
+.auth-dark input:-webkit-autofill,
+.auth-dark input:-webkit-autofill:hover,
+.auth-dark input:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--color-home-text);
+  -webkit-box-shadow: 0 0 0 1000px var(--color-elevated) inset;
+  caret-color: var(--color-home-text);
+  transition: background-color 9999s ease-out 0s;
+}
+
+/* Slim scrollbars for the conversation log. */
+.chat-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-home-border) transparent;
+}
+.chat-scroll::-webkit-scrollbar {
+  width: 10px;
+}
+.chat-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.chat-scroll::-webkit-scrollbar-thumb {
+  background: var(--color-home-border);
+  border: 3px solid transparent;
+  background-clip: content-box;
+  border-radius: 999px;
+}
+.chat-scroll::-webkit-scrollbar-thumb:hover {
+  background: #4b6f65;
+  background-clip: content-box;
+}
+
 :focus-visible {
   outline: 2px solid var(--color-teal);
   outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home-dark *,
+  .home-dark *::before,
+  .home-dark *::after,
+  .chat-dark *,
+  .chat-dark *::before,
+  .chat-dark *::after,
+  .auth-dark *,
+  .auth-dark *::before,
+  .auth-dark *::after {
+    animation-duration: 0.001ms !important;
+    transition-duration: 0.001ms !important;
+  }
 }

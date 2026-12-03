@@ -1,67 +1,53 @@
-# Render Blueprint for the DocuMind backend (Phase 4). Step-by-step help: DEPLOYMENT.md.
-#
-# This file describes OPTION A: the FREE plan. The free plan's disk is EPHEMERAL: uploaded files
-# and search indexes are deleted on every restart, redeploy and idle spin-down, so users must
-# upload their documents again. For OPTION B (paid plan + persistent disk) see the commented
-# lines at the bottom.
+# Render Blueprint for DocuMind (free-tier target). Do not deploy without explicit approval.
+# Free plan + STORAGE_BACKEND=local means the server disk is TEMPORARY: uploads, document
+# lists, chunks and search indexes are lost on restart, redeploy or when the instance spins
+# down after idle. Accounts and sessions live in PostgreSQL/Neon and survive.
+# The app logs a startup warning describing this behaviour.
 services:
   - type: web
     name: documind-api
     runtime: python
     plan: free
     rootDir: backend
-    buildCommand: pip install -r requirements.txt
-    # ONE worker on purpose. DocuMind keeps its per-session file locks, rate limits and
-    # background jobs in the memory of a single process. Several workers would not share that
-    # memory and could write the same FAISS files at the same time. "--workers 1" is spelled
-    # out because uvicorn would otherwise obey a WEB_CONCURRENCY variable if one was ever set.
-    # $PORT is provided by Render.
-    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1
-    healthCheckPath: /health
+    buildCommand: pip install -r requirements.txt && python scripts/migrate.py --apply
+    startCommand: gunicorn app.main:app -k uvicorn.workers.UvicornWorker --bind 0.0.0.0:$PORT --workers 1 --timeout 120
+    healthCheckPath: /ready
     envVars:
-      # Render requires a FULL version (x.y.z) in this variable; "3.11" alone would be rejected.
       - key: PYTHON_VERSION
-        value: "3.11.11"
+        value: 3.11.11
       - key: APP_ENV
         value: production
-      - key: ALLOWED_ORIGINS
-        sync: false      # you type this in the Render dashboard (your Vercel URL, https://...)
-      - key: INDEX_SIGNING_KEY
-        sync: false      # you paste a generated secret in the dashboard; never commit it
-      - key: GOOGLE_API_KEY
-        sync: false      # Gemini key: paste it in the dashboard; never commit it
-      # Day 2: production refuses to start without these. Paste secrets in the dashboard.
+      - key: LOG_LEVEL
+        value: INFO
+      # Free tier: no R2 and no persistent disk. /tmp is writable but disposable.
+      - key: STORAGE_BACKEND
+        value: local
+      - key: STORAGE_DIR
+        value: /tmp/documind
+      # The Vercel rewrite exposes the API under /api, so the browser calls
+      # /api/auth/refresh and the refresh cookie must be scoped to that same path.
+      - key: REFRESH_COOKIE_PATH
+        value: /api/auth
+      # Set these in the Render dashboard. Never commit real values.
       - key: DATABASE_URL
-        sync: false      # PostgreSQL/Neon connection string
+        sync: false
+      - key: DATABASE_URL_DIRECT
+        sync: false
       - key: JWT_SECRET
-        sync: false      # 32+ random characters; generate a fresh one
+        sync: false
+      - key: INDEX_SIGNING_KEY
+        sync: false
+      - key: GOOGLE_API_KEY
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
       - key: EMAIL_PROVIDER
-        value: resend    # change to smtp if you use SMTP instead
+        sync: false
       - key: RESEND_API_KEY
-        sync: false      # only needed with EMAIL_PROVIDER=resend
+        sync: false
       - key: EMAIL_FROM
-        sync: false      # verified sender address
+        sync: false
       - key: EMAIL_VERIFICATION_BASE_URL
-        sync: false      # https://<your-frontend>/verify-email
+        sync: false
       - key: PASSWORD_RESET_BASE_URL
-        sync: false      # https://<your-frontend>/reset-password
-
-# ----------------------------------------------------------------------------------------
-# OPTION B: paid plan + persistent disk (documents survive restarts and redeploys).
-# To use it, change `plan: free` above to `plan: starter` (or a larger paid plan), add the two
-# lines below inside the service (same indentation as `plan:`), and add the STORAGE_DIR
-# variable. The disk must be mounted at the SAME path that STORAGE_DIR points to.
-#
-#     disk:
-#       name: documind-data
-#       mountPath: /var/data
-#       sizeGB: 1
-#
-# and, in envVars:
-#
-#       - key: STORAGE_DIR
-#         value: /var/data/documind
-#
-# A service with a disk is limited to ONE instance and has a short downtime on each deploy.
-# That matches how DocuMind works (see the startCommand note above).
-# ----------------------------------------------------------------------------------------
+        sync: false

@@ -1,0 +1,62 @@
+"""Deployment-prep checks: config, headers, and production safety."""
+
+
+
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from app.config import get_settings
+
+
+GOOD_KEY = "k" * 48
+GOOD_ORIGIN = "https://documind-demo.vercel.app"
+
+
+def _prod_env(monkeypatch, tmp_path):
+    values = {
+        "APP_ENV": "production",
+        "INDEX_SIGNING_KEY": GOOD_KEY,
+        "GOOGLE_API_KEY": "test-key-not-real",
+        "ALLOWED_ORIGINS": GOOD_ORIGIN,
+        "STORAGE_DIR": str(tmp_path),
+        "DATABASE_URL": "postgresql://user:pass@localhost:5432/documind?sslmode=disable",
+        "JWT_SECRET": "j" * 48,
+        "EMAIL_PROVIDER": "resend",
+        "RESEND_API_KEY": "re_test_key_not_real",
+        "EMAIL_FROM": "DocuMind <noreply@example.com>",
+        "EMAIL_VERIFICATION_BASE_URL": f"{GOOD_ORIGIN}/verify-email",
+        "PASSWORD_RESET_BASE_URL": f"{GOOD_ORIGIN}/reset-password",
+        "STORAGE_BACKEND": "r2",
+        "R2_ACCOUNT_ID": "account",
+        "R2_ACCESS_KEY_ID": "access-key-not-real",
+        "R2_SECRET_ACCESS_KEY": "secret-not-real",
+        "R2_BUCKET": "documind-bucket",
+        "R2_ENDPOINT": "https://account.r2.cloudflarestorage.com",
+    }
+    for name, value in values.items():
+        monkeypatch.setenv(name, value)
+    get_settings.cache_clear()
+
+
+def test_security_headers_present_in_production(monkeypatch, tmp_path):
+    _prod_env(monkeypatch, tmp_path)
+    from app.main import create_app
+
+    with TestClient(create_app()) as client:
+        r = client.get("/health")
+    assert r.status_code == 200
+    assert r.headers.get("x-content-type-options") == "nosniff"
+    assert r.headers.get("x-frame-options") == "DENY"
+    assert "max-age=" in r.headers.get("strict-transport-security", "")
+
+
+
+def test_build_command_includes_migrations_and_gunicorn():
+    from pathlib import Path
+
+    content = (Path(__file__).resolve().parents[2] / "render.yaml").read_text()
+    assert "python scripts/migrate.py --apply" in content
+    assert "gunicorn app.main:app" in content
+    assert "--workers 1" in content
+    assert "healthCheckPath: /ready" in content
