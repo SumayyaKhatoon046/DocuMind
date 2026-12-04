@@ -8,7 +8,7 @@ Stack: React + Vite + Tailwind (frontend, Vercel) · FastAPI + Uvicorn + Pydanti
 ## What Phase 5 adds (in simple words)
 No new features. It checks and finishes the deployment work of Phase 4:
 - **"Server waking up" handling.** Render's free server sleeps when idle. The website now waits for it, retries a harmless `/health` call and shows a banner instead of an error. (`frontend/src/services/wake.js`, `WakingBanner.jsx`)
-- **`.python-version`** (value `3.11.11`) so Render builds with the Python the project was tested on.
+- **`.python-version`** (value `3.11.11`) so Render builds with the pinned Python; the package set was tested on 3.11.18 and local QA ran on 3.11.9 (see Requirements).
 - **`scripts/preflight.py`**: a read-only safety check (no secrets or `.env` in the folder, no hardcoded localhost, CORS from the environment, `render.yaml` settings, the single dynamic Vercel config).
 - **Build-time fail-safes:** `frontend/vercel.mjs` generates the `/api/*` rewrite from `RENDER_BACKEND_URL`; a Vercel build fails early if that URL or `VITE_API_BASE_URL=/api` is missing. `backend/app/config.py` and `startup_checks.py` validate cookie paths, storage and database settings before the server accepts traffic.
 - **Documentation:** `DEPLOYMENT.md` re-checked and extended (8-step overview, cold start, env sources/secret classification, Render/Vercel validation, honest verification status); this README now describes the search architecture accurately.
@@ -20,7 +20,7 @@ No new features. It checks and finishes the deployment work of Phase 4:
 - **CSRF protection.** Every state-changing `/auth` call needs `GET /auth/csrf` first and must echo the cookie in `X-CSRF-Token`. Cookies are `SameSite=Lax`; refresh cookies are `Secure` in production. Their browser path is `/auth` by default locally and `/api/auth` behind the Vercel `/api` rewrite (`REFRESH_COOKIE_PATH`).
 - **Protected documents.** In production `/documents` and `/chat` require a valid access token *and* the matching `X-Session-ID`, so copying someone else's session ID is refused. Development keeps the Day 1 anonymous-session behaviour for local work and tests.
 - **Password reset.** A one-time link changes the password and revokes every existing session and refresh token.
-- **Rate limits.** Auth calls have separate per-IP and per-email in-memory limits, so expensive argon2/email work cannot be amplified with new session IDs.
+- **Rate limits.** Auth calls have separate per-client (session ID, or peer IP fallback) and per-email in-memory limits, so expensive argon2/email work cannot be amplified with new session IDs.
 - **No external-service claims.** Local verification uses a fake email provider and a process-local auth store. Real PostgreSQL/Neon delivery and SMTP/Resend remain blocked until credentials are configured (see Known limitations).
 
 ## How the search really works (architecture)

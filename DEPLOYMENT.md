@@ -41,12 +41,12 @@ real values.
 | `REFRESH_COOKIE_PATH` | yes | `/api/auth` | Must match the Vercel `/api` prefix or refresh/logout cookies will not be sent. |
 | `DATABASE_URL` | yes | `postgresql://USER:PASSWORD@<neon-pooled-host>/DB?sslmode=require` | Pooled Neon URL used by the running app. |
 | `DATABASE_URL_DIRECT` | recommended | `postgresql://USER:PASSWORD@<neon-direct-host>/DB?sslmode=require` | Direct Neon URL used by migrations. |
-| `JWT_SECRET` | yes | `replace-with-a-long-random-secret` | HS256 access-token signing; at least 32 characters. |
-| `INDEX_SIGNING_KEY` | yes | `replace-with-a-32-plus-character-secret` | Signs local index artifacts. |
-| `GOOGLE_API_KEY` | yes | `replace-with-gemini-key` | Gemini embeddings and chat. `GEMINI_API_KEY` is accepted as an alias. |
+| `JWT_SECRET` | yes | `REPLACE_WITH_32_PLUS_RANDOM_CHARACTERS` | HS256 access-token signing; at least 32 characters. |
+| `INDEX_SIGNING_KEY` | yes | `REPLACE_WITH_32_PLUS_RANDOM_CHARACTERS` | Signs local index artifacts; at least 32 characters. |
+| `GOOGLE_API_KEY` | yes | `REPLACE_WITH_GEMINI_KEY` | Gemini embeddings and chat. `GEMINI_API_KEY` is accepted as an alias. |
 | `ALLOWED_ORIGINS` | yes | `https://<vercel-domain>` | Exact Vercel origin. No path, no trailing slash, no `*`. |
 | `EMAIL_PROVIDER` | yes | `resend` | `resend` or `smtp`; `console` is forbidden in production. |
-| `RESEND_API_KEY` | when Resend | `replace-with-resend-key` | Resend HTTPS delivery. |
+| `RESEND_API_KEY` | when Resend | `REPLACE_WITH_RESEND_KEY` | Resend HTTPS delivery. |
 | `EMAIL_FROM` | yes | `DocuMind <noreply@your-verified-domain>` | Must match a verified Resend domain. |
 | `EMAIL_VERIFICATION_BASE_URL` | yes | `https://<vercel-domain>/verify-email` | Must be HTTPS in production. |
 | `PASSWORD_RESET_BASE_URL` | yes | `https://<vercel-domain>/reset-password` | Must be HTTPS in production. |
@@ -127,7 +127,7 @@ No non-secret project metadata in this repository identifies a previously prepar
 branch. The only place a branch could be encoded is the connection string in `backend/.env`, which
 this review did not read.
 
-- If you already have a **dedicated, empty, non-production deployment branch**, reuse it.
+- If you already have a **dedicated deployment branch** (for example `production`), reuse it.
 - Otherwise create a **new deployment branch** (for example `production`) from the current `main`
   branch. Do not point production at a branch used for local tests or experiments.
 - Keep local/test branches separate so test rows and schema experiments never reach the deployed
@@ -272,7 +272,8 @@ These are deliberate fail-safes, not suggestions:
 1. Create the Neon project and deployment branch; copy pooled and direct URLs with
    `sslmode=require`.
 2. Verify the Resend domain and sender, or choose an allowed SMTP/HTTPS provider.
-3. Generate fresh `JWT_SECRET` and `INDEX_SIGNING_KEY`; obtain a Gemini API key.
+3. Reuse your existing `JWT_SECRET` and `INDEX_SIGNING_KEY` if they are at least 32 characters and
+   not a `REPLACE_` placeholder; otherwise generate new ones. Obtain a Gemini API key.
 4. Create the Render Blueprint/service; set every secret and `REFRESH_COOKIE_PATH=/api/auth`.
 5. Deploy Render; watch the migration step; wait for `/ready`.
 6. Test `https://<render-service-host>/health` and `/ready` directly.
