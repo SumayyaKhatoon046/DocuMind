@@ -26,3 +26,8 @@ backend/app/storage/*
 # tool caches and logs
 .ruff_cache/
 *.log
+
+# automated test output (never commit a run result)
+frontend/test-results/
+frontend/playwright-report/
+qa_logs/

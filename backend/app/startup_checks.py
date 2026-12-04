@@ -145,6 +145,22 @@ def find_production_warnings(settings: Settings) -> list[str]:
             "crash or free-instance spin-down. Accounts, sessions and ownership records in "
             "PostgreSQL are NOT affected, but users must re-upload their documents."
         )
+        if not settings.storage_dir.strip():
+            warnings.append(
+                "STORAGE_DIR is empty, so production writes inside the application directory. "
+                "On Render Free set STORAGE_DIR=/tmp/documind."
+            )
+    if settings.refresh_cookie_path == "/auth":
+        warnings.append(
+            "REFRESH_COOKIE_PATH is /auth. Behind a same-origin /api proxy (the Vercel rewrite), "
+            "set REFRESH_COOKIE_PATH=/api/auth or the browser will not send the refresh cookie "
+            "back and users will be logged out after the 15-minute access token expires."
+        )
+    if not settings.database_url_direct.strip():
+        warnings.append(
+            "DATABASE_URL_DIRECT is not set; migrations use DATABASE_URL, which is normally the "
+            "pooled Neon endpoint. Set the direct (non-pooler) Neon URL for predictable migrations."
+        )
     if settings.max_file_size_mb > 4 or settings.max_files_per_upload > 1:
         warnings.append(
             f"Upload limits are {settings.max_file_size_mb:g} MB per file and "

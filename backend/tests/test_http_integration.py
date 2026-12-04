@@ -122,6 +122,9 @@ def test_live_http_upload_and_chat_with_mocked_gemini(tmp_path):
             "APP_ENV": "development",
             "INDEX_SIGNING_KEY": GOOD_KEY,
             "GOOGLE_API_KEY": "test-key-not-real",
+            # Hermetic: never inherit a real database from the shell or backend/.env.
+            "DATABASE_URL": "",
+            "DATABASE_URL_DIRECT": "",
             "GOOGLE_GEMINI_BASE_URL": fake.url,
             "EMBEDDING_DIMENSIONS": "4",
             "GEMINI_TEXT_MODEL": "text-model-x",

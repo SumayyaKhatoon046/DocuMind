@@ -2,6 +2,7 @@
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -175,6 +176,23 @@ class Settings(BaseSettings):
     @classmethod
     def _normalise_log_level(cls, value):
         return value.strip().upper() if isinstance(value, str) else value
+
+    @field_validator("refresh_cookie_path")
+    @classmethod
+    def _validate_refresh_cookie_path(cls, value: str) -> str:
+        # A cookie path must be an absolute URL path. A value such as `api/auth` or
+        # `http://.../api/auth` would silently make the refresh cookie invisible to the
+        # browser on /api/auth/refresh and log every user out again after 15 minutes.
+        path = value.strip()
+        if not path.startswith("/"):
+            raise ValueError("REFRESH_COOKIE_PATH must start with '/'.")
+        if path != "/" and path.endswith("/"):
+            raise ValueError("REFRESH_COOKIE_PATH must not end with '/'.")
+        if any(char.isspace() for char in path) or "//" in path:
+            raise ValueError("REFRESH_COOKIE_PATH must not contain whitespace or '//'.")
+        if urlsplit(path).query or urlsplit(path).fragment:
+            raise ValueError("REFRESH_COOKIE_PATH must not contain a query string or fragment.")
+        return path
 
     @model_validator(mode="after")
     def _check_chunk_settings(self) -> "Settings":

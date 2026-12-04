@@ -9,8 +9,9 @@ Stack: React + Vite + Tailwind (frontend, Vercel) · FastAPI + Uvicorn + Pydanti
 No new features. It checks and finishes the deployment work of Phase 4:
 - **"Server waking up" handling.** Render's free server sleeps when idle. The website now waits for it, retries a harmless `/health` call and shows a banner instead of an error. (`frontend/src/services/wake.js`, `WakingBanner.jsx`)
 - **`.python-version`** (value `3.11.11`) so Render builds with the Python the project was tested on.
-- **`scripts/preflight.py`**: a read-only safety check (no secrets or `.env` in the folder, no hardcoded localhost, CORS from the environment, `render.yaml` settings).
-- **Documentation:** `DEPLOYMENT.md` re-checked and extended (8-step overview, cold start, honest verification status); this README now describes the search architecture accurately.
+- **`scripts/preflight.py`**: a read-only safety check (no secrets or `.env` in the folder, no hardcoded localhost, CORS from the environment, `render.yaml` settings, the single dynamic Vercel config).
+- **Build-time fail-safes:** `frontend/vercel.mjs` generates the `/api/*` rewrite from `RENDER_BACKEND_URL`; a Vercel build fails early if that URL or `VITE_API_BASE_URL=/api` is missing. `backend/app/config.py` and `startup_checks.py` validate cookie paths, storage and database settings before the server accepts traffic.
+- **Documentation:** `DEPLOYMENT.md` re-checked and extended (8-step overview, cold start, env sources/secret classification, Render/Vercel validation, honest verification status); this README now describes the search architecture accurately.
 
 ## What Day 2 adds (in simple words)
 - **Accounts instead of anonymous folders.** Signup stores an Argon2id password hash in PostgreSQL/Neon. Passwords are never stored or logged in plain text.
@@ -301,6 +302,11 @@ The index is `IndexIDMap2` wrapping `IndexFlatIP` over unit-length vectors, so e
 
 ## 8. Deploying (Phase 4 and 5)
 Everything about putting DocuMind online (Render for the backend, Vercel for the frontend, environment variables, the free-tier versus persistent-disk choice, verification and troubleshooting) is in **[DEPLOYMENT.md](DEPLOYMENT.md)**.
+
+The two build-time values on Vercel are `VITE_API_BASE_URL=/api` and
+`RENDER_BACKEND_URL=https://<render-service-host>`. The second one is read by
+`frontend/vercel.mjs`, which generates the `/api/*` rewrite; it is not exposed to the browser.
+There is deliberately no `frontend/vercel.json` (Vercel allows one configuration file).
 
 ## Known limitations
 - **Live PostgreSQL/Neon is NOT verified.** No database URL or server was available here. The auth tests use a process-local repository only; production startup requires `DATABASE_URL`, and the schema in `backend/migrations/001_auth.sql` is applied idempotently on first connection, but that connection has not been exercised.

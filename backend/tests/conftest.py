@@ -1,3 +1,5 @@
+import os
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -11,6 +13,25 @@ def make_client(monkeypatch, tmp_path):
     def _make(key=GOOD_KEY, origins="http://localhost:5173"):
         monkeypatch.setenv("STORAGE_DIR", str(tmp_path))
         monkeypatch.setenv("ALLOWED_ORIGINS", origins)
+        # Hermetic tests: never let a developer's real backend/.env database or email
+        # credentials leak in. `make_api` calls monkeypatch.setenv for tests that need a
+        # specific value BEFORE this fixture runs, so only fill in values that are absent.
+        hermetic_defaults = {
+            "APP_ENV": "development",
+            "DATABASE_URL": "",
+            "DATABASE_URL_DIRECT": "",
+            "EMAIL_PROVIDER": "",
+            "DEV_PRINT_EMAIL_TOKENS": "false",
+            "RESEND_API_KEY": "",
+            "EMAIL_FROM": "",
+            "SMTP_HOST": "",
+            "SMTP_USERNAME": "",
+            "SMTP_PASSWORD": "",
+            "SMTP_FROM": "",
+        }
+        for name, value in hermetic_defaults.items():
+            if name not in os.environ:
+                monkeypatch.setenv(name, value)
         if key is None:
             # Force "missing" even when a developer's backend/.env defines a key. Deleting the
             # env var is not enough: pydantic-settings falls back to the dotenv file. An empty

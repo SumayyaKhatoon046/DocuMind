@@ -5,20 +5,25 @@ Run it from the project folder (the one that contains backend/ and frontend/):
 
 It reads files only; it changes nothing and needs no internet or packages. It checks the
 things that most often go wrong when deploying:
-  * no secrets or .env files in the project (a leaked key in a ZIP or Git repo is an incident)
-  * no junk folders (node_modules, venv, __pycache__, dist, .git) that must not be shipped
+  * no secrets or tracked .env files (a leaked key in a ZIP or Git repo is an incident)
+  * no junk folders (node_modules, venv, __pycache__, dist, .git) tracked by Git
   * no hardcoded localhost in the frontend (except the development-only fallback)
   * CORS reads ALLOWED_ORIGINS and never uses "*"
-  * render.yaml: 0.0.0.0, $PORT, health check, full Python version, secrets not stored in the file
+  * render.yaml: 0.0.0.0, $PORT, /ready health check, migrations, full Python version,
+    proxy-safe upload limits and secrets that are not stored in the file
+  * frontend/vercel.mjs: exactly one Vercel config, RENDER_BACKEND_URL based, SPA fallback last
   * .python-version exists, is a full version, and matches render.yaml
 Exit code 0 = all checks passed, 1 = at least one problem.
 """
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SKIP_DIRS = {"node_modules", ".git", ".venv", "venv", "__pycache__", "dist", ".pytest_cache", ".ruff_cache"}
+JUNK_DIRS = {"node_modules", ".git", ".venv", "venv", "__pycache__", "dist", ".pytest_cache", ".ruff_cache", ".mypy_cache", "test-results", "playwright-report", "qa_logs"}
+SKIP_DIRS = JUNK_DIRS
 TEXT_SUFFIXES = {".py", ".js", ".jsx", ".mjs", ".json", ".md", ".yaml", ".yml", ".txt", ".html", ".css", ".example", ".toml", ""}
 
 problems: list[str] = []
@@ -30,9 +35,43 @@ def check(ok: bool, ok_text: str, bad_text: str) -> None:
 
 
 def all_files():
-    for path in ROOT.rglob("*"):
-        if path.is_file() and not (set(path.relative_to(ROOT).parts[:-1]) & SKIP_DIRS):
-            yield path
+    """Yield project files, pruning local tool/cache folders instead of walking them."""
+    for dirpath, dirnames, filenames in os.walk(ROOT):
+        dirnames[:] = [name for name in dirnames if name not in SKIP_DIRS]
+        for name in filenames:
+            yield Path(dirpath) / name
+
+
+def git_tracked_files() -> list[str] | None:
+    """Files Git would ship. None means Git is unavailable (use a filesystem fallback)."""
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(ROOT), "ls-files", "-z"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return [item for item in result.stdout.split("\0") if item]
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def junk_dirs_on_disk() -> list[str]:
+    found = set()
+
+    def walk(path: Path, parts: tuple[str, ...]) -> None:
+        try:
+            children = list(path.iterdir())
+        except OSError:
+            return
+        for child in children:
+            if child.name in JUNK_DIRS:
+                found.add("/".join(parts + (child.name,)))
+            elif child.is_dir() and child.name not in SKIP_DIRS:
+                walk(child, parts + (child.name,))
+
+    walk(ROOT, ())
+    return sorted(found)
 
 
 def read(path: Path) -> str:
@@ -43,13 +82,38 @@ def rel(path: Path) -> str:
     return path.relative_to(ROOT).as_posix()
 
 
+def render_value(name: str, render_text: str) -> str | None:
+    match = re.search(rf"key:\s*{re.escape(name)}\s*\n\s*value:\s*\"?([^\"\n]+)\"?", render_text)
+    return match.group(1).strip() if match else None
+
+
+tracked = git_tracked_files()
+
 # 1. Junk folders and .env files that must not be shipped ---------------------------------
-junk = sorted(
-    {p.relative_to(ROOT).as_posix() for p in ROOT.rglob("*") if p.name in SKIP_DIRS - {".pytest_cache", ".ruff_cache"} and p.is_dir()}
-)
-check(not junk, "No node_modules / venv / __pycache__ / dist / .git folders", f"Remove these folders before shipping: {junk}")
-env_files = sorted(rel(p) for p in all_files() if p.name == ".env" or (p.name.startswith(".env.") and p.name != ".env.example") or p.suffix == ".env")
-check(not env_files, "No .env files", f"Real .env files found (never ship them): {env_files}")
+if tracked is not None:
+    junk = sorted({path for path in tracked if set(Path(path).parts) & JUNK_DIRS})
+    check(not junk, "No node_modules / venv / __pycache__ / dist / .git files are tracked by Git", f"Remove these tracked junk files before shipping: {junk[:20]}")
+else:
+    junk = junk_dirs_on_disk()
+    check(not junk, "No node_modules / venv / __pycache__ / dist / .git folders", f"Remove these folders before shipping: {junk}")
+
+if tracked is not None:
+    env_files = sorted(
+        path
+        for path in tracked
+        if Path(path).name == ".env"
+        or (Path(path).name.startswith(".env.") and Path(path).name != ".env.example")
+        or Path(path).suffix == ".env"
+    )
+else:
+    env_files = sorted(
+        rel(path)
+        for path in all_files()
+        if path.name == ".env"
+        or (path.name.startswith(".env.") and path.name != ".env.example")
+        or path.suffix == ".env"
+    )
+check(not env_files, "No .env files would be shipped", f"Real .env files found (never ship them): {env_files}")
 
 # 2. Secrets ------------------------------------------------------------------------------
 KEY_SHAPES = [
@@ -61,6 +125,9 @@ ASSIGNED = re.compile(r"\b(GOOGLE_API_KEY|GEMINI_API_KEY|INDEX_SIGNING_KEY)\s*[=
 leaks = []
 for path in all_files():
     if path.suffix not in TEXT_SUFFIXES or path.name == "package-lock.json":
+        continue
+    # Never read a real .env file: it contains live credentials and is checked by name above.
+    if path.name == ".env" or (path.name.startswith(".env.") and path.name != ".env.example"):
         continue
     text = read(path)
     for pattern, label in KEY_SHAPES:
@@ -82,9 +149,11 @@ for path in (ROOT / "frontend" / "src").rglob("*"):
             if re.search(r"localhost|127\.0\.0\.1", line) and not line.lstrip().startswith("//") and "import.meta.env.DEV" not in line:
                 local_refs.append(f"{rel(path)}:{number}")
 check(not local_refs, "Frontend has no hardcoded localhost (only the dev fallback)", f"Hardcoded localhost in: {local_refs}")
+
 frontend_env = read(ROOT / "frontend" / ".env.example")
 names = re.findall(r"^([A-Z_][A-Z0-9_]*)=", frontend_env, flags=re.M)
-check(names and all(n.startswith("VITE_") for n in names), "frontend/.env.example has only VITE_ variables", f"Unexpected variables in frontend/.env.example: {names}")
+check(names and all(name.startswith("VITE_") for name in names), "frontend/.env.example has only VITE_ variables", f"Unexpected variables in frontend/.env.example: {names}")
+check("vercel.mjs" in frontend_env and "RENDER_BACKEND_URL" in frontend_env, "frontend/.env.example documents vercel.mjs and RENDER_BACKEND_URL", "frontend/.env.example must explain the vercel.mjs + RENDER_BACKEND_URL routing")
 
 # 4. CORS reads the environment and never uses a wildcard ---------------------------------
 main_py = read(ROOT / "backend" / "app" / "main.py")
@@ -97,18 +166,73 @@ start = re.search(r"^\s*startCommand:\s*(.+)$", render, flags=re.M)
 start_cmd = start.group(1) if start else ""
 check("0.0.0.0" in start_cmd and "$PORT" in start_cmd, "Start command binds 0.0.0.0 and $PORT", f"render.yaml startCommand must use --host 0.0.0.0 --port $PORT (found: {start_cmd!r})")
 check("--workers 1" in start_cmd, "Start command uses exactly one worker", "render.yaml startCommand should contain --workers 1")
-check(re.search(r"healthCheckPath:\s*/health\b", render) is not None, "Render health check path is /health", "render.yaml needs healthCheckPath: /health")
+check("gunicorn app.main:app" in start_cmd and "uvicorn.workers.UvicornWorker" in start_cmd, "Start command uses Gunicorn with Uvicorn workers", "render.yaml startCommand should run Gunicorn with uvicorn.workers.UvicornWorker")
+build = re.search(r"^\s*buildCommand:\s*(.+)$", render, flags=re.M)
+build_cmd = build.group(1) if build else ""
+check("pip install -r requirements.txt" in build_cmd and "python scripts/migrate.py --apply" in build_cmd, "Build command installs dependencies and applies migrations", "render.yaml buildCommand must run pip install and python scripts/migrate.py --apply")
+check(re.search(r"healthCheckPath:\s*/ready\b", render) is not None, "Render health check path is /ready", "render.yaml needs healthCheckPath: /ready (the database-aware readiness probe)")
 yaml_version = re.search(r'key:\s*PYTHON_VERSION\s*\n\s*value:\s*"?(\d+\.\d+\.\d+)"?', render)
 check(yaml_version is not None, "render.yaml sets a full PYTHON_VERSION", "render.yaml needs PYTHON_VERSION as a FULL version like 3.11.11")
-secret_blocks = re.findall(r"key:\s*(GOOGLE_API_KEY|INDEX_SIGNING_KEY|ALLOWED_ORIGINS)\s*\n\s*(\S+)", render)
-check(all(v.startswith("sync:") for _, v in secret_blocks) and len(secret_blocks) == 3, "render.yaml keeps secrets and origins out of the file (sync: false)", "render.yaml must declare GOOGLE_API_KEY, INDEX_SIGNING_KEY and ALLOWED_ORIGINS with 'sync: false' (no values)")
+
+expected_values = {
+    "APP_ENV": "production",
+    "STORAGE_BACKEND": "local",
+    "STORAGE_DIR": "/tmp/documind",
+    "REFRESH_COOKIE_PATH": "/api/auth",
+    "MAX_FILE_SIZE_MB": "4",
+    "MAX_FILES_PER_UPLOAD": "1",
+    "AUTH_GLOBAL_RATE_LIMIT_PER_MINUTE": "300",
+    "FORWARDED_ALLOW_IPS": "127.0.0.1",
+}
+for name, expected in expected_values.items():
+    actual = render_value(name, render)
+    check(actual == expected, f"render.yaml sets {name}={expected}", f"render.yaml must set {name} to {expected} (found {actual!r})")
+
+secret_names = (
+    "DATABASE_URL",
+    "DATABASE_URL_DIRECT",
+    "JWT_SECRET",
+    "INDEX_SIGNING_KEY",
+    "GOOGLE_API_KEY",
+    "ALLOWED_ORIGINS",
+    "EMAIL_PROVIDER",
+    "RESEND_API_KEY",
+    "EMAIL_FROM",
+    "EMAIL_VERIFICATION_BASE_URL",
+    "PASSWORD_RESET_BASE_URL",
+)
+for name in secret_names:
+    declared = re.search(rf"key:\s*{name}\s*\n\s*sync:\s*false\b", render) is not None
+    check(declared, f"render.yaml declares {name} with sync: false (set in the dashboard)", f"render.yaml must declare {name} with 'sync: false' and no committed value")
+
 pv_file = ROOT / ".python-version"
 pv = read(pv_file).strip() if pv_file.exists() else ""
 check(re.fullmatch(r"\d+\.\d+\.\d+", pv) is not None, f".python-version is a full version ({pv})", ".python-version is missing or not a full version like 3.11.11")
 check(yaml_version is not None and pv == yaml_version.group(1), ".python-version matches render.yaml", "Python version in .python-version and render.yaml differ")
 check(pv.startswith("3.11."), "Python is 3.11.x", f"Project targets Python 3.11 but the version is {pv!r}")
 
-# 6. .gitignore ---------------------------------------------------------------------------
+# 6. Backend dependencies needed by the Render start command ------------------------------
+requirements = read(ROOT / "backend" / "requirements.txt")
+check(re.search(r"^gunicorn==", requirements, flags=re.M) is not None, "requirements.txt includes gunicorn", "requirements.txt must include gunicorn for the Render start command")
+check(re.search(r"^psycopg\[binary\]==", requirements, flags=re.M) is not None, "requirements.txt includes psycopg[binary]", "requirements.txt must include psycopg[binary]")
+check(re.search(r"^psycopg-pool==", requirements, flags=re.M) is not None, "requirements.txt includes psycopg-pool", "requirements.txt must include psycopg-pool")
+
+# 7. Vercel configuration: one dynamic file, no placeholder destination -------------------
+vercel_mjs = ROOT / "frontend" / "vercel.mjs"
+vercel_json = ROOT / "frontend" / "vercel.json"
+check(vercel_mjs.exists(), "frontend/vercel.mjs exists", "frontend/vercel.mjs is missing")
+check(not vercel_json.exists(), "Only one Vercel config file exists (vercel.mjs)", "frontend/vercel.json must be removed; Vercel allows one configuration file per project")
+vercel_text = read(vercel_mjs) if vercel_mjs.exists() else ""
+check("RENDER_BACKEND_URL" in vercel_text, "vercel.mjs reads RENDER_BACKEND_URL", "frontend/vercel.mjs must read the RENDER_BACKEND_URL environment variable")
+check("REPLACE_WITH" not in vercel_text and "onrender.com" not in vercel_text, "vercel.mjs has no hardcoded or placeholder backend host", "frontend/vercel.mjs must not contain a placeholder or hardcoded Render host")
+check('"/api/(.*)"' in vercel_text, "vercel.mjs forwards /api/* to the backend", "frontend/vercel.mjs must rewrite /api/(.*) to RENDER_BACKEND_URL")
+check('"/index.html"' in vercel_text, "vercel.mjs keeps the SPA fallback", "frontend/vercel.mjs must keep the /(.*) -> /index.html SPA fallback")
+
+deployment = read(ROOT / "DEPLOYMENT.md") if (ROOT / "DEPLOYMENT.md").exists() else ""
+check("RENDER_BACKEND_URL" in deployment and "vercel.mjs" in deployment, "DEPLOYMENT.md documents the new Vercel routing", "DEPLOYMENT.md must document RENDER_BACKEND_URL and frontend/vercel.mjs")
+check("frontend/vercel.json" not in deployment, "DEPLOYMENT.md has no stale vercel.json instructions", "DEPLOYMENT.md still tells the reader to edit frontend/vercel.json")
+
+# 8. .gitignore ---------------------------------------------------------------------------
 gitignore = read(ROOT / ".gitignore") if (ROOT / ".gitignore").exists() else ""
 lines = {line.strip() for line in gitignore.splitlines()}
 check({".env", "node_modules/", "dist/"} <= lines and "*" not in lines, ".gitignore covers .env, node_modules, dist (and is not a bare '*')", ".gitignore must list .env, node_modules/ and dist/ and must not contain a lone '*'")

@@ -1,5 +1,35 @@
 # Changelog
 
+## Deployment-readiness pass (Render + Vercel)
+No application behaviour changed; this pass closes deployment gaps that would have produced a
+broken first deploy. Additive and fail-safe only.
+- **One Vercel config, generated from the environment** (`frontend/vercel.mjs`, removed
+  `frontend/vercel.json`): the `/api/*` rewrite now reads `RENDER_BACKEND_URL` at build time instead
+  of a hand-edited placeholder. Vercel allows only one config file, so the static file is deleted.
+  A Vercel build fails with a clear message if the URL is missing, not HTTPS, contains credentials,
+  or is still a placeholder. The SPA fallback stays after the `/api` rewrite.
+- **Build-time `VITE_API_BASE_URL` guard** (`frontend/build-env.mjs`, `frontend/vite.config.js`):
+  a Vercel build fails unless the value normalizes to exactly `/api`, because an empty or full-URL
+  value would silently break every API call and the same-origin refresh cookie. Local builds still
+  work without it.
+- **Backend config validation** (`backend/app/config.py`): `REFRESH_COOKIE_PATH` must be an absolute
+  URL path (no `//`, whitespace, query or fragment). `backend/app/startup_checks.py` now warns about
+  `REFRESH_COOKIE_PATH=/auth` behind the `/api` proxy, an empty `STORAGE_DIR`, and a missing
+  `DATABASE_URL_DIRECT`.
+- **Hermetic tests** (`backend/tests/conftest.py`, `test_http_integration.py`): the suite no longer
+  inherits a developer's real `backend/.env` database or email provider, so a local run cannot touch
+  Neon or send mail.
+- **Preflight rewrite** (`scripts/preflight.py`): checks `/ready` (not `/health`), the single dynamic
+  Vercel config, `RENDER_BACKEND_URL`, git-tracked junk folders, and the backend server/DB drivers;
+  it never reads a real `.env` during the secret scan.
+- **Docs** (`DEPLOYMENT.md`, `README.md`, `frontend/.env.example`): Render creation, every env var
+  and its source, secret/public classification, Neon pooled/direct mapping, Resend domain rules,
+  migration behaviour, the Vercel backend URL, the live checklist, and the Render Free storage
+  limitation.
+- Tests: 27 new backend tests (`test_deployment_readiness.py`) and 12 new frontend Node tests
+  (`build-env`, `vercel-config`). Backend **429 passed, 5 skipped**; frontend **81 passed**; local
+  production build **PASS**; preflight **48 passed, 0 failed**.
+
 ## Phase 5: Deployment verification pass
 No features were added; no existing endpoint or behaviour changed. Only genuine gaps were fixed.
 - **Frontend cold-start handling** (`services/wake.js`, `services/api.js`, `components/WakingBanner.jsx`, `pages/ChatPage.jsx`): before the first request (and after 10 quiet minutes) the app pings `/health` until the server answers, retrying every 3 s for up to ~100 s, with a "server is waking up" banner; real answers from the server (for example a configuration error) are shown immediately. Uploads and questions are never retried automatically (that could run them twice). "Check again" now retries too. 8 Node tests (`npm test`, no new packages).

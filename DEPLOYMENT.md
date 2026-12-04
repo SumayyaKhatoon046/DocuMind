@@ -9,7 +9,7 @@
 | Layer | Service | Free-tier notes |
 |---|---|---|
 | Backend | Render Free web service | Sleeps after ~15 minutes idle; cold start can take about a minute. |
-| Frontend | Vercel Free | Static Vite build; `/api/*` rewrite proxies to Render. |
+| Frontend | Vercel Free | Static Vite build; `frontend/vercel.mjs` generates the `/api/*` rewrite from `RENDER_BACKEND_URL`. |
 | Database | Neon Free PostgreSQL | Autosuspends when idle; accounts and sessions survive Render restarts. |
 | Email | Resend Free (or SMTP on an allowed port) | Free quota is limited; a verified domain is required for arbitrary recipients. |
 | AI | Gemini free quota | Embeddings and chat generation; no key in the frontend. |
@@ -51,6 +51,27 @@ real values.
 | `EMAIL_VERIFICATION_BASE_URL` | yes | `https://<vercel-domain>/verify-email` | Must be HTTPS in production. |
 | `PASSWORD_RESET_BASE_URL` | yes | `https://<vercel-domain>/reset-password` | Must be HTTPS in production. |
 
+The Blueprint also sets these non-secret values, so you do not type them by hand:
+`MAX_FILE_SIZE_MB=4`, `MAX_FILES_PER_UPLOAD=1`, `AUTH_GLOBAL_RATE_LIMIT_PER_MINUTE=300`,
+`FORWARDED_ALLOW_IPS=127.0.0.1`. Leave them as committed unless you deliberately re-test the proxy
+upload path; the backend remains authoritative over the frontend defaults. `APP_VERSION` keeps its
+built-in default and does not need to be set.
+
+### Which values are secret?
+
+- **Secret — dashboard only, never Git:** `DATABASE_URL`, `DATABASE_URL_DIRECT`, `JWT_SECRET`,
+  `INDEX_SIGNING_KEY`, `GOOGLE_API_KEY`, `RESEND_API_KEY`, `SMTP_PASSWORD`.
+- **Public configuration — safe in the Blueprint/source:** `APP_ENV`, `PYTHON_VERSION`, `LOG_LEVEL`,
+  `STORAGE_BACKEND`, `STORAGE_DIR`, `REFRESH_COOKIE_PATH`, the `MAX_*`/`AUTH_*` limits and
+  `FORWARDED_ALLOW_IPS`.
+- **Environment-specific, not secret:** `ALLOWED_ORIGINS`, `EMAIL_PROVIDER`, `EMAIL_FROM`,
+  `EMAIL_VERIFICATION_BASE_URL`, `PASSWORD_RESET_BASE_URL`. They contain your deployed domain;
+  keep them in the dashboard so a fork cannot point production at someone else's site.
+- **Sources:** Neon Console → pooled/direct connection strings; Google AI Studio → `GOOGLE_API_KEY`;
+  Resend dashboard → `RESEND_API_KEY` and a verified sender; a password manager or
+  `python -c "import secrets; print(secrets.token_hex(32))"` → `JWT_SECRET`/`INDEX_SIGNING_KEY`;
+  the Vercel project domain → `ALLOWED_ORIGINS` and the email base URLs.
+
 Optional SMTP mode (`EMAIL_PROVIDER=smtp`): `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`,
 `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_USE_TLS`. These are not in the Blueprint; add them in the
 dashboard. Render Free blocks outbound ports **25, 465, and 587**, so a standard SMTP provider on
@@ -62,12 +83,23 @@ Never set `EMAIL_PROVIDER=console` or `DEV_PRINT_EMAIL_TOKENS=true` in productio
 
 | Name | Required | Value | Purpose |
 |---|---:|---|---|
-| `VITE_API_BASE_URL` | yes | `/api` | Same-origin API prefix served by the Vercel rewrite. |
+| `VITE_API_BASE_URL` | yes | `/api` | Baked into the browser bundle: same-origin API prefix served by the Vercel rewrite. |
+| `RENDER_BACKEND_URL` | yes | `https://<render-service-host>` | Read at build time by `frontend/vercel.mjs` to generate the `/api/*` rewrite. Not exposed to the browser. |
 | `NODE_VERSION` | optional | e.g. `22` | Only if Vercel's default Node is too old; the project requires `^20.19.0 || >=22.12.0`. |
 
-`VITE_API_BASE_URL` is baked in at **build time**. Changing it requires a new Vercel deployment.
-An empty value is **not** valid in production: the built app rejects every API request with
-"The backend address is not set."
+`VITE_API_BASE_URL` and `RENDER_BACKEND_URL` are used at **build time**. Changing either
+requires a new Vercel deployment.
+
+- `VITE_API_BASE_URL` must be exactly `/api` (a trailing slash is normalized). A Vercel build
+  **fails early** if it is missing or is a full backend URL, because the browser bundle would
+  either have no API address or would break the same-origin cookie flow.
+- `RENDER_BACKEND_URL` must be the Render **origin** only, with `https://` and no path. A Vercel
+  build **fails early** if it is missing, not HTTPS, or still contains a placeholder. This
+  replaces the old static Vercel config placeholder-editing step; do not add a static
+  `vercel.json` next to it (Vercel allows only one configuration file per project).
+
+The rewrite keeps browser requests same-origin under `/api`, so the `HttpOnly` refresh cookie
+stays first-party. The backend must use `REFRESH_COOKIE_PATH=/api/auth`.
 
 ## Neon setup
 
@@ -140,18 +172,33 @@ Render Free limitations:
 1. Create a Vercel project with **Root Directory** `frontend`.
 2. Framework preset: Vite. Build command: `npm run build`. Output directory: `dist`.
 3. Set `VITE_API_BASE_URL=/api` for Production (and Preview if you test preview URLs).
-4. Replace the `REPLACE_WITH_RENDER_BACKEND` label in `frontend/vercel.json` with the Render
-   service **subdomain only** (the part before `.onrender.com`). For example, if Render shows
-   `https://documind-api-abc1.onrender.com`, the destination becomes
-   `https://documind-api-abc1.onrender.com/$1`. Do not paste the full `https://...` URL into the
-   label, or the result will contain `.onrender.com` twice. Do not guess the name; Render may
-   append a suffix.
-5. Deploy, then test `https://<vercel-domain>/api/health`. It must return the backend health JSON.
-   If it returns 404, try the documented path form:
-   `{ "source": "/api/:path*", "destination": "https://<render-service-host>/:path*" }`.
-6. The SPA fallback must remain after the `/api` rewrite.
-7. If you use Preview deployments, add each preview origin to `ALLOWED_ORIGINS` or auth will fail
-   there.
+4. Set `RENDER_BACKEND_URL=https://<render-service-host>` for Production (and Preview).
+   Use the Render origin only, for example `https://documind-api-abc1.onrender.com`.
+   `frontend/vercel.mjs` reads it and generates the `/api/*` rewrite at build time.
+5. Deploy. If `RENDER_BACKEND_URL` is missing/invalid or `VITE_API_BASE_URL` is not `/api`,
+   the build fails with a clear message instead of publishing a broken site.
+6. Test `https://<vercel-domain>/api/health`. It must return the backend health JSON.
+7. The SPA fallback (`/(.*)` -> `/index.html`) is generated after the `/api` rewrite; keep that
+   order when changing `vercel.mjs`.
+8. If you use Preview deployments, add each preview origin to `ALLOWED_ORIGINS` and set both
+   Vercel variables for the Preview environment, or auth will fail there.
+
+There must be **one** Vercel configuration file. `frontend/vercel.mjs` is the source of truth;
+do not add a static `vercel.json` next to it. It would conflict with the programmatic config.
+
+### Once Render gives you the URL
+
+The Render host name only exists after the first deploy. Then do these four things:
+
+1. Vercel → Project → Settings → Environment Variables → Production (and Preview if used):
+   `RENDER_BACKEND_URL=https://<render-service-host>`.
+2. Vercel: `VITE_API_BASE_URL=/api`.
+3. Render: `ALLOWED_ORIGINS=https://<vercel-domain>` (the exact origin, no path or slash).
+4. Render: `EMAIL_VERIFICATION_BASE_URL=https://<vercel-domain>/verify-email` and
+   `PASSWORD_RESET_BASE_URL=https://<vercel-domain>/reset-password`.
+
+Redeploy Vercel (build-time values changed) and Render (runtime values changed). Until step 1 is
+done, the Vercel build intentionally fails rather than deploying a placeholder destination.
 
 ## Database migrations
 
@@ -202,6 +249,24 @@ Render Free limitations:
 - Limiters are in-memory and per process. `--workers 1` keeps the ceilings exact; scaling to
   more workers multiplies them. A restart resets the counters.
 
+## Build-time and startup validation
+
+These are deliberate fail-safes, not suggestions:
+
+- **Vercel build:** fails if `RENDER_BACKEND_URL` is missing/invalid or if
+  `VITE_API_BASE_URL` is missing or not exactly `/api`. A local `npm run build` does not need
+  either value and still succeeds.
+- **Render startup (`APP_ENV=production`):** refuses to start if a required secret is missing or
+  still a placeholder, if `ALLOWED_ORIGINS` is missing/`*`/not HTTPS, if the database URL lacks
+  `sslmode=require`, if the email provider is incomplete, or if storage is not writable. Every
+  problem is listed in one log message.
+- **Render build:** runs `python scripts/migrate.py --apply`. A missing/placeholder database URL
+  or a remote URL without `sslmode=require` fails the build; migrations are additive and recorded
+  in `schema_migrations`.
+- **Startup warnings:** temporary local storage, non-proxy-safe upload limits, a missing direct
+  Neon URL used for migrations, and `REFRESH_COOKIE_PATH=/auth` behind the `/api` proxy are logged
+  as warnings without stopping the server.
+
 ## Ordered deployment checklist
 
 1. Create the Neon project and deployment branch; copy pooled and direct URLs with
@@ -211,8 +276,8 @@ Render Free limitations:
 4. Create the Render Blueprint/service; set every secret and `REFRESH_COOKIE_PATH=/api/auth`.
 5. Deploy Render; watch the migration step; wait for `/ready`.
 6. Test `https://<render-service-host>/health` and `/ready` directly.
-7. Replace the Render placeholder in `frontend/vercel.json`; create the Vercel project with
-   `VITE_API_BASE_URL=/api`; deploy.
+7. Create the Vercel project with `VITE_API_BASE_URL=/api` and
+   `RENDER_BACKEND_URL=https://<render-service-host>`; deploy. Do not create `vercel.json`.
 8. Test `https://<vercel-domain>/api/health`.
 9. Set `ALLOWED_ORIGINS` to the exact Vercel origin and the email base URLs to the Vercel pages;
    redeploy Render.
@@ -253,7 +318,9 @@ Render Free limitations:
 | Logged out on reload or after ~15 minutes | Refresh cookie path does not match the `/api` prefix | Set `REFRESH_COOKIE_PATH=/api/auth` and redeploy Render. |
 | CORS error | `ALLOWED_ORIGINS` is missing, has a path/trailing slash, or uses `http://` | Use the exact `https://<vercel-domain>` origin. |
 | `502`/`503`/`504` on first request | Render cold start or Neon suspended | Wait for the wake banner to finish; retry. |
-| `/api/health` returns 404 | Rewrite placeholder not replaced or wrong path form | Set the exact Render host; try `/api/:path*`. |
+| `/api/health` returns 404 | `RENDER_BACKEND_URL` points at the wrong host, or the Vercel project is serving an old deployment | Fix `RENDER_BACKEND_URL`, redeploy Vercel, and confirm the build log shows the `/api/*` rewrite. |
+| Vercel build fails with `RENDER_BACKEND_URL is required` | The variable is missing for Production/Preview | Add `RENDER_BACKEND_URL=https://<render-service-host>` and redeploy. |
+| Vercel build fails with `VITE_API_BASE_URL must be exactly /api` | The frontend was pointed at a full backend URL or a path other than `/api` | Set `VITE_API_BASE_URL=/api` and redeploy; keep the browser same-origin. |
 | Signup succeeds but no email | Resend domain unverified, sender mismatch, or quota exhausted | Verify the domain, match `EMAIL_FROM`, check quota. |
 | Email provider rejects SMTP | Render Free blocks ports 25/465/587 | Use Resend HTTPS or an allowed port such as 2525. |
 | `413` on upload | Proxy/body limit | Lower `MAX_FILE_SIZE_MB` or `MAX_FILES_PER_UPLOAD`. |
@@ -269,4 +336,5 @@ Render Free limitations:
   only in the Render/Vercel dashboards or local untracked `.env` files.
 - Rotate a secret immediately if it is ever exposed in a commit, log, screenshot, or chat.
 - The frontend must never contain backend secrets; only `VITE_*` values are exposed to the browser.
+  `RENDER_BACKEND_URL` is read only by `frontend/vercel.mjs` at build time and is not shipped.
 - No R2, paid storage, or persistent disk is required for this deployment.
