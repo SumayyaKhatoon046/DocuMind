@@ -1,4 +1,6 @@
 """FastAPI dependencies shared by the auth routes and the protected document routes."""
+import hashlib
+import uuid
 from dataclasses import dataclass
 
 from fastapi import Header, Request
@@ -40,14 +42,60 @@ def client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
-def check_auth_rate_limits(request: Request, email_key: str) -> None:
-    """Two counters: one per source IP and one per normalized email address."""
-    ip_limiter = getattr(request.app.state, "auth_ip_limiter", None)
+def _canonical_session_id(value: str | None) -> str | None:
+    """Return the canonical UUID-v4 string, or None when the header is absent/invalid.
+
+    The frontend sends X-Session-ID on every request. It is a self-made value, so it is not
+    an identity, but it is a much finer bucket than a shared proxy IP. Canonicalizing it
+    prevents a client from getting a new bucket by changing only letter case.
+    """
+    if not value:
+        return None
+    try:
+        parsed = uuid.UUID(value)
+    except (ValueError, AttributeError, TypeError):
+        return None
+    if parsed.version != 4:
+        return None
+    return str(parsed)
+
+
+def client_key(request: Request) -> str:
+    """The auth rate-limit bucket for this request.
+
+    Prefer a valid session ID so users behind the same Vercel/Render proxy do not share one
+    bucket. Forwarded headers (X-Forwarded-For / X-Real-IP) are deliberately ignored: they
+    are client-controlled, and the free stack has no stable trusted-proxy range. The raw
+    session ID is hashed so limiter memory never stores it.
+    """
+    session_id = _canonical_session_id(request.headers.get("X-Session-ID"))
+    if session_id is not None:
+        digest = hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:16]
+        return f"session:{digest}"
+    return f"ip:{client_ip(request)}"
+
+
+def check_auth_rate_limits(
+    request: Request, email_key: str | None = None, *, email_limit: bool = True
+) -> None:
+    """Three counters, checked cheapest-to-most-expensive first.
+
+    1. per client (session ID, or peer IP as a fallback);
+    2. per email/token, only for endpoints that carry a real identity;
+    3. one shared global ceiling.
+
+    Refresh and logout pass `email_limit=False`: they carry no email address, and using a
+    constant key would put every user in one tiny bucket.
+    """
+    client_limiter = getattr(request.app.state, "auth_client_limiter", None)
     email_limiter = getattr(request.app.state, "auth_email_limiter", None)
-    if ip_limiter is not None:
-        ip_limiter.check(client_ip(request))
-    if email_limiter is not None:
+    global_limiter = getattr(request.app.state, "auth_global_limiter", None)
+    if client_limiter is not None:
+        client_limiter.check(client_key(request))
+    if email_limit and email_limiter is not None and email_key:
         email_limiter.check(email_key)
+    if global_limiter is not None:
+        global_limiter.check("all-auth")
 
 
 def require_csrf(request: Request) -> None:

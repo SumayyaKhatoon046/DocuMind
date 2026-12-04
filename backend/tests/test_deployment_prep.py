@@ -2,11 +2,13 @@
 
 
 
+import re
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from app.config import get_settings
+from app.config import Settings, get_settings
+from app.startup_checks import find_production_warnings
 
 
 GOOD_KEY = "k" * 48
@@ -60,3 +62,25 @@ def test_build_command_includes_migrations_and_gunicorn():
     assert "gunicorn app.main:app" in content
     assert "--workers 1" in content
     assert "healthCheckPath: /ready" in content
+
+
+def test_production_warns_when_upload_limits_exceed_the_proxy_envelope(monkeypatch, tmp_path):
+    _prod_env(monkeypatch, tmp_path)
+    warnings = find_production_warnings(Settings(_env_file=None))
+    assert any("MAX_FILE_SIZE_MB=4" in warning for warning in warnings)
+
+
+def test_production_does_not_warn_at_proxy_safe_upload_limits(monkeypatch, tmp_path):
+    _prod_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("MAX_FILE_SIZE_MB", "4")
+    monkeypatch.setenv("MAX_FILES_PER_UPLOAD", "1")
+    warnings = find_production_warnings(Settings(_env_file=None))
+    assert not any("MAX_FILE_SIZE_MB" in warning for warning in warnings)
+
+
+def test_render_blueprint_sets_proxy_safe_limits_and_trusted_proxy():
+    content = (Path(__file__).resolve().parents[2] / "render.yaml").read_text()
+    assert re.search(r"key:\s*MAX_FILE_SIZE_MB\s*\n\s*value:\s*4\b", content)
+    assert re.search(r"key:\s*MAX_FILES_PER_UPLOAD\s*\n\s*value:\s*1\b", content)
+    assert re.search(r"key:\s*AUTH_GLOBAL_RATE_LIMIT_PER_MINUTE\s*\n\s*value:\s*300\b", content)
+    assert re.search(r"key:\s*FORWARDED_ALLOW_IPS\s*\n\s*value:\s*127\.0\.0\.1\b", content)

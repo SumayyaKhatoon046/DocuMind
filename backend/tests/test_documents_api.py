@@ -157,6 +157,11 @@ def test_too_many_files_400(make_api, new_session):
     assert_error(up(client, h, *files), 400, "TOO_MANY_FILES")
 
 
+def test_single_file_production_limit_is_enforced(make_api, new_session):
+    client, (_, h) = make_api(MAX_FILES_PER_UPLOAD=1), new_session()
+    assert_error(up(client, h, ("a.pdf", PDF, PDF_MIME), ("b.pdf", PDF, PDF_MIME)), 400, "TOO_MANY_FILES")
+
+
 def test_one_bad_file_cancels_the_whole_upload(make_api, new_session):
     client, (_, h) = make_api(), new_session()
     r = up(client, h, ("good.pdf", PDF, PDF_MIME), ("bad.txt", b"x", "text/plain"))

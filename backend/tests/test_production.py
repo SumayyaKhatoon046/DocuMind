@@ -395,6 +395,12 @@ def test_invalid_rate_limit_settings_are_rejected(monkeypatch):
         fresh_settings()
 
 
+def test_invalid_global_auth_rate_limit_is_rejected(monkeypatch):
+    monkeypatch.setenv("AUTH_GLOBAL_RATE_LIMIT_PER_MINUTE", "0")
+    with pytest.raises(ValidationError):
+        fresh_settings()
+
+
 def test_limiter_default_message_is_unchanged():
     limiter = RateLimiter(1, 60)
     limiter.check("a")

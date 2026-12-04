@@ -253,8 +253,8 @@ curl.exe -X DELETE http://localhost:8000/documents/DOCUMENT-ID -H "X-Session-ID:
 | `GEMINI_EMBEDDING_MODEL` | `gemini-embedding-001` | |
 | `EMBEDDING_DIMENSIONS` | `768` | vector size (768/1536/3072). Changing it means re-uploading |
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | `1000` / `200` | characters per chunk / shared with the previous chunk |
-| `MAX_FILE_SIZE_MB` | `10` | per file |
-| `MAX_FILES_PER_UPLOAD` | `5` | |
+| `MAX_FILE_SIZE_MB` | `10` | per file (free production uses `4`; see DEPLOYMENT.md) |
+| `MAX_FILES_PER_UPLOAD` | `5` | free production uses `1` |
 | `MAX_DOCUMENTS_PER_SESSION` | `20` | |
 | `UPLOAD_RATE_LIMIT_PER_MINUTE` | `10` | per session |
 | `ALLOWED_ORIGINS` | `http://localhost:5173` | CORS. Exact URLs, comma-separated, never `*`. **Must be set explicitly in production** |
@@ -267,7 +267,8 @@ curl.exe -X DELETE http://localhost:8000/documents/DOCUMENT-ID -H "X-Session-ID:
 | `JWT_SECRET` | (empty, **required in production**) | signs access tokens, 32+ chars, backend only |
 | `ACCESS_TOKEN_TTL_MINUTES` / `REFRESH_TOKEN_TTL_DAYS` | `15` / `30` | access-token and refresh-token lifetimes |
 | `EMAIL_TOKEN_TTL_HOURS` / `PASSWORD_RESET_TTL_MINUTES` | `24` / `30` | one-time link lifetimes |
-| `AUTH_IP_RATE_LIMIT_PER_MINUTE` / `AUTH_EMAIL_RATE_LIMIT_PER_MINUTE` | `30` / `10` | auth endpoint limits per source IP / per email |
+| `AUTH_IP_RATE_LIMIT_PER_MINUTE` / `AUTH_EMAIL_RATE_LIMIT_PER_MINUTE` | `30` / `10` | auth limits per client (session ID, or peer IP fallback) / per email |
+| `AUTH_GLOBAL_RATE_LIMIT_PER_MINUTE` | `300` | shared ceiling across all auth requests |
 | `EMAIL_PROVIDER` | (empty) | `smtp` or `resend`; empty means "no provider" and the API reports that no email was sent |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_USERNAME` / `SMTP_PASSWORD` / `SMTP_FROM` / `SMTP_USE_TLS` | (empty / `587` / empty / empty / empty / `true`) | used when `EMAIL_PROVIDER=smtp` |
 | `RESEND_API_KEY` / `EMAIL_FROM` | (empty) | used when `EMAIL_PROVIDER=resend` |

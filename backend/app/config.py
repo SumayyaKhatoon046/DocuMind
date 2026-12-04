@@ -69,6 +69,9 @@ class Settings(BaseSettings):
     chunk_overlap: int = 200
 
     # --- Phase 2: upload limits ---
+    # Local development defaults. The free production stack (Vercel -> Render) must use the
+    # proxy-safe envelope: MAX_FILE_SIZE_MB=4 and MAX_FILES_PER_UPLOAD=1 (see render.yaml).
+    # A larger value may be rejected by the proxy with 413 before the request reaches us.
     max_file_size_mb: float = 10
     max_files_per_upload: int = 5
     max_documents_per_session: int = 20
@@ -121,8 +124,15 @@ class Settings(BaseSettings):
     email_token_ttl_hours: int = 24
     password_reset_ttl_minutes: int = 30
     # Auth endpoints are expensive (argon2 + email), so they get their own in-memory limits.
+    # `auth_ip_rate_limit_per_minute` is really a per-client limit: a valid X-Session-ID is
+    # used as the bucket, and the direct peer IP is only a fallback. Forwarded headers are
+    # never read here (see app/auth/deps.py and DEPLOYMENT.md).
     auth_ip_rate_limit_per_minute: int = 30
     auth_email_rate_limit_per_minute: int = 10
+    # One shared ceiling for every auth request. It bounds abuse when a client rotates its
+    # session ID. Keep it comfortably above normal refresh/login traffic; 300/min supports
+    # roughly 4,500 sessions refreshing every 15 minutes with headroom for login bursts.
+    auth_global_rate_limit_per_minute: int = 300
 
     # Email delivery. No provider is configured by default: signup still works locally, but
     # the response says plainly that no verification email was sent. Production startup
@@ -190,7 +200,11 @@ class Settings(BaseSettings):
             raise ValueError("Access-token and refresh-token lifetimes must be at least 1.")
         if self.email_token_ttl_hours < 1 or self.password_reset_ttl_minutes < 1:
             raise ValueError("Email-token and password-reset lifetimes must be at least 1.")
-        if self.auth_ip_rate_limit_per_minute < 1 or self.auth_email_rate_limit_per_minute < 1:
+        if (
+            self.auth_ip_rate_limit_per_minute < 1
+            or self.auth_email_rate_limit_per_minute < 1
+            or self.auth_global_rate_limit_per_minute < 1
+        ):
             raise ValueError("The auth rate limits (per minute) must be at least 1.")
         if not 1 <= self.smtp_port <= 65535:
             raise ValueError("SMTP_PORT must be a valid TCP port.")

@@ -61,4 +61,7 @@ def register_error_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=500,
             content=error_body("INTERNAL_ERROR", "Something went wrong on the server."),
+            # Starlette handles this outside the user middleware stack, so the normal
+            # no-store middleware never sees it. An unhandled error must never be cached.
+            headers={"Cache-Control": "no-store"},
         )

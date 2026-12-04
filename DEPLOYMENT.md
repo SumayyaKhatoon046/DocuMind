@@ -169,11 +169,38 @@ Render Free limitations:
 
 - Vercel documents a **120-second** timeout for external rewrites. The app's upload timeout is
   longer, but the proxy timeout is the effective limit.
-- The app defaults to 10 MB per file and 5 files per upload. That is risky through a proxy.
-- Start with `MAX_FILE_SIZE_MB=4` and `MAX_FILES_PER_UPLOAD=1` until the deployed path is tested.
+- Local development defaults to 10 MB per file and 5 files per upload. Do **not** copy those
+  values into production without testing.
+- `render.yaml` sets the proxy-safe envelope `MAX_FILE_SIZE_MB=4` and
+  `MAX_FILES_PER_UPLOAD=1`. A production frontend build also defaults to 4 MB / 1 file, so the
+  browser and the API agree. `VITE_MAX_FILE_MB` / `VITE_MAX_FILES` can override the frontend
+  defaults, but the backend remains authoritative.
+- The startup check logs a warning (not a hard failure) if production runs with limits above
+  4 MB / 1 file.
 - Test 4 MB, then 8 MB, then 10 MB PDFs through the Vercel URL.
   - `413` / `FUNCTION_PAYLOAD_TOO_LARGE` → lower the size limit.
   - `ROUTER_EXTERNAL_TARGET_ERROR` after ~120 s → lower the size or reduce Gemini timeouts.
+
+## Auth rate limiting behind the proxy
+
+- Auth requests are limited three ways: per client, per email/token, and one shared global
+  ceiling (`AUTH_GLOBAL_RATE_LIMIT_PER_MINUTE`, default `300`).
+- The per-client bucket uses a valid `X-Session-ID` when present and falls back to the direct
+  peer IP. This avoids putting every user behind the Vercel -> Render proxy into one tiny
+  bucket. Forwarded headers are never read by the application.
+- `render.yaml` sets `FORWARDED_ALLOW_IPS=127.0.0.1` instead of Render's Python default of
+  `*`. This is deliberately conservative:
+  - If Render's proxy connects from loopback, Uvicorn extracts the rightmost untrusted
+    `X-Forwarded-For` entry (spoof-resistant).
+  - If Render's proxy connects from a non-loopback address, Uvicorn ignores forwarded headers
+    entirely and `request.client.host` stays the proxy address. This is still spoof-resistant,
+    but the real client IP may not be available.
+  - Render does not document the proxy's source address, so the exact case cannot be verified
+    from this repository. The app does not depend on the real IP for authorization.
+- Refresh and logout do not use an email bucket: they carry no email address, and a shared
+  constant key would throttle all users together.
+- Limiters are in-memory and per process. `--workers 1` keeps the ceilings exact; scaling to
+  more workers multiplies them. A restart resets the counters.
 
 ## Ordered deployment checklist
 
@@ -233,7 +260,7 @@ Render Free limitations:
 | `ROUTER_EXTERNAL_TARGET_ERROR` | Vercel 120 s proxy timeout | Lower upload size or Gemini timeouts. |
 | Production refuses to start | Missing/placeholder env vars, bad `ALLOWED_ORIGINS`, or storage not writable | Read the Render log; it lists every problem. |
 | Build fails at migration | `DATABASE_URL`/`DATABASE_URL_DIRECT` missing, placeholder, or missing `sslmode=require` | Fix the URL; use the pooled URL or run migrations locally. |
-| Unexpected `429` | Per-IP rate limits behind the proxy | Normal for a demo; wait, or raise the limits deliberately. |
+| Unexpected `429` | Per-client / per-email / global auth limits | Normal for a demo; wait, or raise the limits deliberately. Check which bucket was hit. |
 
 ## Security notes
 

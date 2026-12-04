@@ -5,6 +5,8 @@ NOT claim real delivery or a real database connection. The PostgreSQL adapter is
 only by code review/static checks; external integration remains explicitly blocked.
 """
 import asyncio
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
@@ -13,6 +15,7 @@ import jwt
 import pytest
 
 from app.auth import service, tokens
+from app.auth.deps import check_auth_rate_limits
 from app.auth.repository import (
     MemoryAuthRepository,
     RefreshRecord,
@@ -23,6 +26,7 @@ from app.auth.repository import (
 )
 from app.config import get_settings
 from app.errors import AppError
+from app.security.rate_limit import RateLimiter
 
 JWT_SECRET = "jwt-test-secret-" + "j" * 48
 PASSWORD = "CorrectHorseBatteryStaple42"
@@ -85,6 +89,14 @@ def use_refresh(client, token):
 def auth_post(client, path, **body):
     token = client.cookies.get("documind_csrf")
     headers = {"X-CSRF-Token": token} if token else {}
+    return client.post(path, headers=headers, json=body)
+
+
+def session_post(client, path, session_id, **body):
+    """Like auth_post, but sends an explicit X-Session-ID for the per-client limiter."""
+    token = client.cookies.get("documind_csrf")
+    headers = {"X-CSRF-Token": token} if token else {}
+    headers["X-Session-ID"] = session_id
     return client.post(path, headers=headers, json=body)
 
 
@@ -431,6 +443,162 @@ def test_auth_endpoints_are_rate_limited_per_ip(auth_api):
         assert r.status_code == 201, r.text
     r = auth_post(client, "/auth/signup", email="ip-2@example.com", password=PASSWORD)
     assert r.status_code == 429 and r.json()["error"]["code"] == "RATE_LIMITED"
+
+
+def test_auth_limit_is_per_session_not_shared_ip(auth_api):
+    """Two users behind one proxy IP must not share one tiny bucket."""
+    client = auth_api(
+        AUTH_IP_RATE_LIMIT_PER_MINUTE=2,
+        AUTH_EMAIL_RATE_LIMIT_PER_MINUTE=100,
+        AUTH_GLOBAL_RATE_LIMIT_PER_MINUTE=1000,
+    )
+    client.get("/auth/csrf")
+    first, second = str(uuid4()), str(uuid4())
+    for number in range(2):
+        r = session_post(
+            client, "/auth/signup", first, email=f"first-{number}@example.com", password=PASSWORD
+        )
+        assert r.status_code == 201, r.text
+    r = session_post(client, "/auth/signup", first, email="first-2@example.com", password=PASSWORD)
+    assert r.status_code == 429 and r.json()["error"]["code"] == "RATE_LIMITED"
+    # A different session behind the same client IP still has its own bucket.
+    r = session_post(client, "/auth/signup", second, email="second-0@example.com", password=PASSWORD)
+    assert r.status_code == 201, r.text
+
+
+def test_spoofed_forwarded_for_does_not_change_the_bucket(auth_api):
+    client = auth_api(
+        AUTH_IP_RATE_LIMIT_PER_MINUTE=2,
+        AUTH_EMAIL_RATE_LIMIT_PER_MINUTE=100,
+        AUTH_GLOBAL_RATE_LIMIT_PER_MINUTE=1000,
+    )
+    client.get("/auth/csrf")
+    token = client.cookies.get("documind_csrf")
+    for number in range(2):
+        r = client.post(
+            "/auth/signup",
+            headers={"X-CSRF-Token": token, "X-Forwarded-For": f"203.0.113.{number}"},
+            json={"email": f"xff-{number}@example.com", "password": PASSWORD},
+        )
+        assert r.status_code == 201, r.text
+    r = client.post(
+        "/auth/signup",
+        headers={"X-CSRF-Token": token, "X-Forwarded-For": "198.51.100.99"},
+        json={"email": "xff-2@example.com", "password": PASSWORD},
+    )
+    assert r.status_code == 429 and r.json()["error"]["code"] == "RATE_LIMITED"
+
+
+def test_global_auth_ceiling_is_shared_across_sessions_and_emails(auth_api):
+    client = auth_api(
+        AUTH_IP_RATE_LIMIT_PER_MINUTE=100,
+        AUTH_EMAIL_RATE_LIMIT_PER_MINUTE=100,
+        AUTH_GLOBAL_RATE_LIMIT_PER_MINUTE=2,
+    )
+    client.get("/auth/csrf")
+    for number in range(2):
+        r = session_post(
+            client, "/auth/signup", str(uuid4()), email=f"global-{number}@example.com", password=PASSWORD
+        )
+        assert r.status_code == 201, r.text
+    r = session_post(client, "/auth/signup", str(uuid4()), email="global-2@example.com", password=PASSWORD)
+    assert r.status_code == 429 and r.json()["error"]["code"] == "RATE_LIMITED"
+
+
+def test_refresh_is_not_limited_by_a_shared_email_bucket(auth_api):
+    """Refresh has no email, so it must not consume one shared 10/min bucket."""
+    client = auth_api(
+        AUTH_EMAIL_RATE_LIMIT_PER_MINUTE=2,
+        AUTH_IP_RATE_LIMIT_PER_MINUTE=100,
+        AUTH_GLOBAL_RATE_LIMIT_PER_MINUTE=1000,
+    )
+    bootstrap(client, "refresh-bucket@example.com")
+    # The old code used the constant key "refresh" with the email limiter, so the third
+    # refresh across the whole application returned 429.
+    for _ in range(3):
+        r = auth_post(client, "/auth/refresh")
+        assert r.status_code == 200, r.text
+
+
+# ------------------------------------------------------- concurrency (atomic counters)
+class _FakeClient:
+    def __init__(self, host: str) -> None:
+        self.host = host
+
+
+class _FakeState:
+    def __init__(self, **values) -> None:
+        self.__dict__.update(values)
+
+
+class _FakeApp:
+    def __init__(self, state: _FakeState) -> None:
+        self.state = state
+
+
+class _FakeRequest:
+    def __init__(self, state: _FakeState, session_id: str | None = None, ip: str = "203.0.113.7"):
+        self.app = _FakeApp(state)
+        self.headers = {"X-Session-ID": session_id} if session_id else {}
+        self.client = _FakeClient(ip)
+
+
+def _attempt(call, barrier):
+    barrier.wait()
+    try:
+        call()
+        return True
+    except AppError:
+        return False
+
+
+def test_rate_limiter_is_atomic_under_concurrency():
+    limiter = RateLimiter(25, 60)
+    barrier = threading.Barrier(64)
+    with ThreadPoolExecutor(max_workers=64) as pool:
+        results = list(
+            pool.map(lambda _: _attempt(lambda: limiter.check("shared"), barrier), range(64))
+        )
+    assert sum(results) == 25
+
+
+def test_per_session_auth_limit_is_atomic_under_concurrency():
+    state = _FakeState(
+        auth_client_limiter=RateLimiter(10, 60),
+        auth_email_limiter=RateLimiter(1000, 60),
+        auth_global_limiter=RateLimiter(1000, 60),
+    )
+    session_id = str(uuid4())
+    barrier = threading.Barrier(40)
+
+    def hit(number):
+        request = _FakeRequest(state, session_id=session_id)
+        return _attempt(
+            lambda: check_auth_rate_limits(request, f"atomic-email-{number}@example.com"), barrier
+        )
+
+    with ThreadPoolExecutor(max_workers=40) as pool:
+        results = list(pool.map(hit, range(40)))
+    assert sum(results) == 10
+
+
+def test_global_auth_limit_is_atomic_under_concurrency():
+    state = _FakeState(
+        auth_client_limiter=RateLimiter(1000, 60),
+        auth_email_limiter=RateLimiter(1000, 60),
+        auth_global_limiter=RateLimiter(20, 60),
+    )
+    barrier = threading.Barrier(50)
+
+    def hit(number):
+        request = _FakeRequest(state, session_id=str(uuid4()))
+        return _attempt(
+            lambda: check_auth_rate_limits(request, f"atomic-global-{number}@example.com"), barrier
+        )
+
+    with ThreadPoolExecutor(max_workers=50) as pool:
+        results = list(pool.map(hit, range(50)))
+    assert sum(results) == 20
 
 
 # --------------------------------------------------------------------------- isolation/production

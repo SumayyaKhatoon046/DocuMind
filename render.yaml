@@ -28,6 +28,22 @@ services:
       # /api/auth/refresh and the refresh cookie must be scoped to that same path.
       - key: REFRESH_COOKIE_PATH
         value: /api/auth
+      # Proxy-safe upload envelope for the Vercel -> Render path. Do not raise these
+      # without testing the deployed upload path first; the proxy may return 413.
+      - key: MAX_FILE_SIZE_MB
+        value: 4
+      - key: MAX_FILES_PER_UPLOAD
+        value: 1
+      # Shared ceiling across all auth requests. Per-session and per-email limits still apply.
+      - key: AUTH_GLOBAL_RATE_LIMIT_PER_MINUTE
+        value: 300
+      # Render sets FORWARDED_ALLOW_IPS=* for Python services, which makes Uvicorn trust
+      # the leftmost X-Forwarded-For entry. Restrict trust to loopback instead. If Render's
+      # proxy does not connect from 127.0.0.1, Uvicorn simply ignores forwarded headers:
+      # request.client.host stays the proxy address, which is safe (no spoofing) but may not
+      # expose the real client IP. The app never reads X-Forwarded-For directly.
+      - key: FORWARDED_ALLOW_IPS
+        value: 127.0.0.1
       # Set these in the Render dashboard. Never commit real values.
       - key: DATABASE_URL
         sync: false

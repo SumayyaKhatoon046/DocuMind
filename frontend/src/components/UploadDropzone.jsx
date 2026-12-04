@@ -65,7 +65,8 @@ export default function UploadDropzone({ onFiles, uploading, progress }) {
             {uploading ? `Uploading… ${progress}%` : "Drop PDF or DOCX files here, or click to choose"}
           </p>
           <p className="mt-1 text-sm leading-relaxed text-home-muted">
-            Up to {MAX_FILES} files, {MAX_FILE_MB} MB each. Scanned (image-only) PDFs are not supported.
+            Up to {MAX_FILES} {MAX_FILES === 1 ? "file" : "files"}, {MAX_FILE_MB} MB each. Scanned
+            (image-only) PDFs are not supported.
           </p>
         </div>
 

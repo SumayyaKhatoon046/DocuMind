@@ -185,7 +185,7 @@ async def refresh(
     response: Response,
     _: None = Depends(require_csrf),
 ) -> dict:
-    check_auth_rate_limits(request, "refresh")
+    check_auth_rate_limits(request, email_limit=False)
     issued = await service.refresh(
         await get_repository(request), get_settings(), request.cookies.get(tokens.REFRESH_COOKIE)
     )
@@ -203,7 +203,7 @@ async def logout(
     response: Response,
     _: None = Depends(require_csrf),
 ) -> dict:
-    check_auth_rate_limits(request, "logout")
+    check_auth_rate_limits(request, email_limit=False)
     await service.logout(await get_repository(request), request.cookies.get(tokens.REFRESH_COOKIE))
     _delete_refresh_cookie(response)
     return {"message": "Signed out."}

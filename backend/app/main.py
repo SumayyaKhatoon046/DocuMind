@@ -13,6 +13,7 @@ from app.config import get_settings
 from app.errors import register_error_handlers
 from app.logging_config import configure_logging
 from app.security.body_limit import BodySizeLimitMiddleware
+from app.security.cache_control import NoStoreMiddleware
 from app.security.rate_limit import RateLimiter
 from app.security.headers import SecurityHeadersMiddleware
 from app.services.document_repo import build_document_repository
@@ -63,7 +64,9 @@ def create_app() -> FastAPI:
     )
     # Day 2: auth endpoints spend argon2 time and may send email, so they have separate,
     # tight limits that cannot be bypassed with new session IDs.
-    app.state.auth_ip_limiter = RateLimiter(
+    # The per-client bucket prefers X-Session-ID (see app/auth/deps.py), so unrelated users
+    # behind one Vercel/Render proxy no longer share a single bucket.
+    app.state.auth_client_limiter = RateLimiter(
         settings.auth_ip_rate_limit_per_minute,
         60,
         message="Too many authentication requests. Please wait a minute and try again.",
@@ -72,6 +75,13 @@ def create_app() -> FastAPI:
         settings.auth_email_rate_limit_per_minute,
         60,
         message="Too many requests for this email address. Please wait a minute and try again.",
+    )
+    # One shared ceiling across every auth request. It bounds abuse when a client rotates
+    # its session ID, while staying well above normal refresh/login traffic.
+    app.state.auth_global_limiter = RateLimiter(
+        settings.auth_global_rate_limit_per_minute,
+        60,
+        message="DocuMind is receiving too many sign-in attempts. Please try again in a minute.",
     )
     # Middleware order: the one added LAST is outermost. CORS must wrap the size limiter so
     # that even a 413 response carries the CORS headers the browser needs to read it.
@@ -103,6 +113,10 @@ def create_app() -> FastAPI:
         allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "Authorization", "X-Session-ID", CSRF_HEADER],
     )
+    # Added last, so it is outermost: it sees responses from CORS, the size limiter and the
+    # error handlers. Unhandled 500s are produced by Starlette's outer ServerErrorMiddleware,
+    # so errors.py adds the same header there explicitly.
+    app.add_middleware(NoStoreMiddleware)
     register_error_handlers(app)
     app.include_router(health.router)
     app.include_router(auth.router)
