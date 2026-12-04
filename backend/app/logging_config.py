@@ -26,8 +26,18 @@ _MIN_SECRET_LENGTH = 8  # shorter values would also match ordinary words, so the
 def _secret_values() -> list[str]:
     """The current secret values (read fresh, so tests and restarts always see the right ones)."""
     settings = get_settings()
-    values = [settings.google_api_key.strip(), settings.index_signing_key.strip()]
-    return [v for v in values if len(v) >= _MIN_SECRET_LENGTH]
+    values = [
+        settings.google_api_key,
+        settings.index_signing_key,
+        settings.jwt_secret,
+        settings.resend_api_key,
+        settings.smtp_password,
+        settings.database_url,
+        settings.database_url_direct,
+        settings.r2_access_key_id,
+        settings.r2_secret_access_key,
+    ]
+    return [v.strip() for v in values if len(v.strip()) >= _MIN_SECRET_LENGTH]
 
 
 def scrub(text: str) -> str:

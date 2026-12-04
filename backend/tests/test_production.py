@@ -111,6 +111,7 @@ def test_good_production_config_has_no_problems(prod_env):
         ("ALLOWED_ORIGINS", "http://my-site.example.com", "https://"),
         ("ALLOWED_ORIGINS", f"{GOOD_ORIGIN}/app", "plain origin"),
         ("ALLOWED_ORIGINS", "my-site.example.com", "plain origin"),
+        ("ALLOWED_ORIGINS", "https://<vercel-domain>", "plain origin"),
     ],
 )
 def test_production_refuses_bad_settings(prod_env, name, value, expected):
@@ -430,14 +431,19 @@ def test_json_formatter_writes_one_valid_json_object_per_line():
 def test_secrets_are_scrubbed_from_log_lines_and_tracebacks(monkeypatch, capsys):
     api_key = "AIza-this-is-a-very-secret-api-key-123"
     signing = "signing-secret-" + "z" * 40
+    jwt_secret = "jwt-secret-" + "j" * 40
+    resend_key = "re_" + "r" * 32
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("GOOGLE_API_KEY", api_key)
     monkeypatch.setenv("INDEX_SIGNING_KEY", signing)
+    monkeypatch.setenv("JWT_SECRET", jwt_secret)
+    monkeypatch.setenv("RESEND_API_KEY", resend_key)
     get_settings.cache_clear()
     try:
         configure_logging(get_settings())
         log = logging.getLogger("documind")
         log.warning("calling gemini with key %s", api_key)
+        log.warning("auth secret %s and mail key %s", jwt_secret, resend_key)
         try:
             raise RuntimeError(f"request failed, header x-goog-api-key: {signing}")
         except RuntimeError:
@@ -446,7 +452,8 @@ def test_secrets_are_scrubbed_from_log_lines_and_tracebacks(monkeypatch, capsys)
     finally:
         get_settings.cache_clear()
     assert api_key not in out and signing not in out
-    assert out.count("[REDACTED]") >= 2
+    assert jwt_secret not in out and resend_key not in out
+    assert out.count("[REDACTED]") >= 4
     for line in out.strip().splitlines():
         json.loads(line)  # every line is valid JSON in production
     assert scrub("nothing secret here") == "nothing secret here"

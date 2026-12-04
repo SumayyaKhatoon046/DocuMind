@@ -17,7 +17,7 @@ from app.security.integrity import key_status
 logger = logging.getLogger("documind")
 
 # An origin is "scheme://host[:port]" and nothing else (no path, no trailing text).
-_ORIGIN = re.compile(r"https?://[^/\s*]+")
+_ORIGIN = re.compile(r"https?://[^/\s*<>]+")
 _LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
 
 

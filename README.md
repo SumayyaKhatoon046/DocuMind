@@ -103,6 +103,8 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 Copy the printed text. Changing the key later makes old saved indexes fail verification, so users must re-upload. That is the intended safe behaviour.
 
+Generate `JWT_SECRET` the same way (it must also be at least 32 characters). It signs the 15-minute access tokens; without it, signup/login return `503 AUTH_SECRET_NOT_CONFIGURED`.
+
 ## 2. Get and configure your Gemini API key
 1. Open https://aistudio.google.com/apikey and sign in with a Google account.
 2. Click **Create API key** and copy it.
@@ -121,7 +123,7 @@ pip install -r requirements.txt
 copy .env.example .env
 notepad .env
 ```
-In Notepad replace the values of `INDEX_SIGNING_KEY=` and `GOOGLE_API_KEY=`, then save. Start the server:
+In Notepad replace the values of `INDEX_SIGNING_KEY=`, `JWT_SECRET=` and `GOOGLE_API_KEY=`, then save. Start the server:
 ```
 uvicorn app.main:app --reload --port 8000
 ```
@@ -265,7 +267,7 @@ curl.exe -X DELETE http://localhost:8000/documents/DOCUMENT-ID -H "X-Session-ID:
 | `CHAT_RATE_LIMIT_PER_MINUTE` | `10` | questions per session per minute (Phase 4) |
 | `GLOBAL_AI_RATE_LIMIT_PER_MINUTE` | `60` | shared ceiling for all sessions (questions + uploads) (Phase 4) |
 | `DATABASE_URL` | (empty locally, **required in production**) | PostgreSQL/Neon connection string; empty locally uses a process-local store that disappears on restart |
-| `JWT_SECRET` | (empty, **required in production**) | signs access tokens, 32+ chars, backend only |
+| `JWT_SECRET` | (empty; set for local auth, **required in production**) | signs access tokens, 32+ chars, backend only |
 | `ACCESS_TOKEN_TTL_MINUTES` / `REFRESH_TOKEN_TTL_DAYS` | `15` / `30` | access-token and refresh-token lifetimes |
 | `EMAIL_TOKEN_TTL_HOURS` / `PASSWORD_RESET_TTL_MINUTES` | `24` / `30` | one-time link lifetimes |
 | `AUTH_IP_RATE_LIMIT_PER_MINUTE` / `AUTH_EMAIL_RATE_LIMIT_PER_MINUTE` | `30` / `10` | auth limits per client (session ID, or peer IP fallback) / per email |
