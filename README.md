@@ -8,7 +8,7 @@ Stack: React + Vite + Tailwind (frontend, Vercel) · FastAPI + Uvicorn + Pydanti
 ## What Phase 5 adds (in simple words)
 No new features. It checks and finishes the deployment work of Phase 4:
 - **"Server waking up" handling.** Render's free server sleeps when idle. The website now waits for it, retries a harmless `/health` call and shows a banner instead of an error. (`frontend/src/services/wake.js`, `WakingBanner.jsx`)
-- **`.python-version`** (value `3.11.11`) so Render builds with the pinned Python; the package set was tested on 3.11.18 and local QA ran on 3.11.9 (see Requirements).
+- **`.python-version`** (value `3.11.11`) so Render builds with the pinned Python; the package set targets 3.11.11 and local QA ran on 3.11.9 (see Requirements).
 - **`scripts/preflight.py`**: a read-only safety check (no secrets or `.env` in the folder, no hardcoded localhost, CORS from the environment, `render.yaml` settings, the single dynamic Vercel config).
 - **Build-time fail-safes:** `frontend/vercel.mjs` generates the `/api/*` rewrite from `RENDER_BACKEND_URL`; a Vercel build fails early if that URL or `VITE_API_BASE_URL=/api` is missing. `backend/app/config.py` and `startup_checks.py` validate cookie paths, storage and database settings before the server accepts traffic.
 - **Documentation:** `DEPLOYMENT.md` re-checked and extended (8-step overview, cold start, env sources/secret classification, Render/Vercel validation, honest verification status); this README now describes the search architecture accurately.
@@ -79,7 +79,10 @@ documind/
 │   │   ├── utils/atomic.py       safe file writes
 │   │   └── storage/              runtime data (ignored by git)
 │   ├── tests/                    pytest suite
-│   ├── requirements.txt, .env.example
+│   ├── requirements.txt          runtime dependencies
+│   ├── constraints.txt           tested pins for important transitive packages
+│   ├── requirements-dev.txt      runtime + constraints + pytest
+│   ├── .env.example
 ├── frontend/                     React app (src/components incl. ChatPanel, MessageBubble,
 │                                 SourceList; hooks incl. useChat; pages, services, utils)
 ├── render.yaml                   Render deployment config (backend)
@@ -89,7 +92,7 @@ documind/
 ```
 
 ## Requirements
-- **Python 3.11** (deployment pins `3.11.11` in `.python-version` and `render.yaml`; `backend/requirements.txt` notes the package set was tested on `3.11.18`, and local Phase B QA ran on `3.11.9`). All are Python 3.11; live deployment is not verified.
+- **Python 3.11** (deployment pins `3.11.11` in `.python-version` and `render.yaml`; `backend/requirements.txt` targets the same 3.11.11 runtime, and local Phase B QA ran on `3.11.9`). All are Python 3.11; live deployment is not verified.
 - **Node.js 22 LTS** (Vite 8 needs Node ^20.19 or >=22.12)
 - A free **Gemini API key** (see step 2)
 
@@ -119,10 +122,14 @@ Open **Command Prompt** (not PowerShell):
 cd documind\backend
 py -3.11 -m venv .venv
 .venv\Scripts\activate.bat
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 copy .env.example .env
 notepad .env
 ```
+`requirements-dev.txt` installs the runtime set from `requirements.txt` with the tested transitive
+pins in `constraints.txt`, plus `pytest`. For a production-only install, use
+`pip install -r requirements.txt -c constraints.txt`.
+
 In Notepad replace the values of `INDEX_SIGNING_KEY=`, `JWT_SECRET=` and `GOOGLE_API_KEY=`, then save. Start the server:
 ```
 uvicorn app.main:app --reload --port 8000
@@ -266,7 +273,8 @@ curl.exe -X DELETE http://localhost:8000/documents/DOCUMENT-ID -H "X-Session-ID:
 | `STORAGE_DIR` | (empty) | where files and indexes are saved; empty = `backend/app/storage` (Phase 4: documented) |
 | `CHAT_RATE_LIMIT_PER_MINUTE` | `10` | questions per session per minute (Phase 4) |
 | `GLOBAL_AI_RATE_LIMIT_PER_MINUTE` | `60` | shared ceiling for all sessions (questions + uploads) (Phase 4) |
-| `DATABASE_URL` | (empty locally, **required in production**) | PostgreSQL/Neon connection string; empty locally uses a process-local store that disappears on restart |
+| `DATABASE_URL` | (empty locally, **required in production**) | pooled PostgreSQL/Neon connection string used by the running app; empty locally uses a process-local store that disappears on restart |
+| `DATABASE_URL_DIRECT` | (empty locally, **required in production**) | direct (non-pooler) Neon connection string used **only** for migrations; migrations never fall back to `DATABASE_URL` |
 | `JWT_SECRET` | (empty; set for local auth, **required in production**) | signs access tokens, 32+ chars, backend only |
 | `ACCESS_TOKEN_TTL_MINUTES` / `REFRESH_TOKEN_TTL_DAYS` | `15` / `30` | access-token and refresh-token lifetimes |
 | `EMAIL_TOKEN_TTL_HOURS` / `PASSWORD_RESET_TTL_MINUTES` | `24` / `30` | one-time link lifetimes |
@@ -311,7 +319,7 @@ The two build-time values on Vercel are `VITE_API_BASE_URL=/api` and
 There is deliberately no `frontend/vercel.json` (Vercel allows one configuration file).
 
 ## Known limitations
-- **Live PostgreSQL/Neon is NOT verified.** No database URL or server was available here. The auth tests use a process-local repository only; production startup requires `DATABASE_URL`, and the schema in `backend/migrations/001_auth.sql` is applied idempotently on first connection, but that connection has not been exercised.
+- **Live PostgreSQL/Neon is NOT verified.** No database URL or server was available here. The auth tests use a process-local repository only; production startup requires both `DATABASE_URL` (pooled, for app queries) and `DATABASE_URL_DIRECT` (direct, for migrations), and the schema in `backend/migrations/001_auth.sql` is applied idempotently on first connection, but that connection has not been exercised.
 - **Live email delivery is NOT verified.** No SMTP/Resend credentials were available. With `EMAIL_PROVIDER` empty, signup still works locally and the response says `email_delivery_blocked: "EMAIL_PROVIDER_NOT_CONFIGURED"`; the development-only `verification_token` exists solely so the flow can be tested without a provider.
 - **Gemini live API is NOT verified.** All RAG tests use local fakes; no real key was configured.
 - **DOCX has no real pages.** Chunks carry `page_number: null` and a `paragraph_index` instead.

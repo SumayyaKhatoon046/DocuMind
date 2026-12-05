@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from app.config import Settings
 from app.migrations import MigrationError, read_plan, validate_database_url
-from app.startup_checks import find_production_warnings
+from app.startup_checks import find_production_problems, find_production_warnings
 
 ROOT = Path(__file__).resolve().parents[2]
 FRONTEND = ROOT / "frontend"
@@ -65,9 +65,15 @@ def test_production_warns_when_local_storage_dir_is_empty():
     assert any("STORAGE_DIR is empty" in warning for warning in warnings)
 
 
-def test_production_warns_when_the_direct_neon_url_is_missing():
-    warnings = _warnings(database_url_direct="")
-    assert any("DATABASE_URL_DIRECT" in warning for warning in warnings)
+def test_production_requires_the_direct_neon_url():
+    settings = Settings(
+        _env_file=None,
+        app_env="production",
+        database_url="postgresql://user:pass@ep-example-pooler.aws.neon.tech/documind?sslmode=require",
+        database_url_direct="",
+    )
+    problems = find_production_problems(settings)
+    assert any("DATABASE_URL_DIRECT is required" in problem for problem in problems)
 
 
 # --------------------------------------------------------------------------- Render
@@ -189,6 +195,8 @@ def test_local_database_url_is_allowed_without_tls():
     validate_database_url("postgresql://user:pass@localhost:5432/documind?sslmode=disable", allow_local=True)
 
 
-def test_migrate_script_prefers_the_direct_neon_url():
+def test_migrate_script_requires_the_direct_neon_url_without_fallback():
     text = _text(ROOT / "backend" / "scripts" / "migrate.py")
-    assert "settings.database_url_direct or settings.database_url" in text
+    assert "resolve_migration_dsn" in text
+    assert "settings.database_url_direct or settings.database_url" not in text
+    assert "settings.database_url" not in text

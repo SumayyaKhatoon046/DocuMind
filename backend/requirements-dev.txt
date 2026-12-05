@@ -1,0 +1,5 @@
+# Development/test install. Production installs requirements.txt + constraints.txt.
+#   pip install -r requirements-dev.txt
+-r requirements.txt
+-c constraints.txt
+pytest==9.2.0

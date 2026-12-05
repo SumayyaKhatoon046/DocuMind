@@ -1,0 +1,32 @@
+# Reproducibility pins for important transitive dependencies.
+#
+# Most of these packages are NOT direct imports. They are pinned to the exact
+# versions that were resolved with requirements.txt and passed the test suite on
+# Python 3.11. Starlette is also a direct dependency (declared in requirements.txt)
+# and is pinned here so the constrained resolution stays aligned. Install with:
+#
+#   pip install -r requirements.txt -c constraints.txt
+#
+# Compiled/ABI-sensitive packages are pinned first because a different wheel can
+# change runtime behaviour. Pure-Python packages whose version only affects data
+# (for example certifi's CA bundle) are intentionally left to pip's resolver;
+# add them here only after testing a specific version.
+#
+# Update a pin only together with a full test run on Python 3.11.
+argon2-cffi-bindings==26.2.0
+anyio==4.16.0
+cffi==2.1.1
+cryptography==50.0.2
+google-auth==2.63.1
+h11==0.16.0
+httpcore==1.0.9
+httpcore2==2.16.2
+httpx2==2.16.2
+idna==3.20
+lxml==6.2.1
+pyasn1==0.6.5
+pyasn1-modules==0.4.2
+requests==2.34.2
+starlette==1.10.0
+truststore==0.10.5
+urllib3==2.8.0

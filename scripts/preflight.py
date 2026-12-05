@@ -217,6 +217,39 @@ check(re.search(r"^gunicorn==", requirements, flags=re.M) is not None, "requirem
 check(re.search(r"^psycopg\[binary\]==", requirements, flags=re.M) is not None, "requirements.txt includes psycopg[binary]", "requirements.txt must include psycopg[binary]")
 check(re.search(r"^psycopg-pool==", requirements, flags=re.M) is not None, "requirements.txt includes psycopg-pool", "requirements.txt must include psycopg-pool")
 
+constraints_path = ROOT / "backend" / "constraints.txt"
+constraints = read(constraints_path) if constraints_path.exists() else ""
+constraint_pins = dict(re.findall(r"^([A-Za-z0-9_.-]+)==([^\s#]+)$", constraints, flags=re.M))
+required_constraints = {
+    "argon2-cffi-bindings": "26.2.0",
+    "cffi": "2.1.1",
+    "cryptography": "50.0.2",
+    "google-auth": "2.63.1",
+    "httpcore2": "2.16.2",
+    "httpx2": "2.16.2",
+    "lxml": "6.2.1",
+    "requests": "2.34.2",
+    "starlette": "1.10.0",
+}
+missing_constraints = [
+    f"{name}=={version}"
+    for name, version in required_constraints.items()
+    if constraint_pins.get(name) != version
+]
+check(not missing_constraints, "constraints.txt pins the tested transitive dependencies", f"backend/constraints.txt must pin: {missing_constraints}")
+check("-c constraints.txt" in build_cmd, "Build command applies constraints.txt", "render.yaml buildCommand must install with -c constraints.txt")
+
+dev_path = ROOT / "backend" / "requirements-dev.txt"
+dev_requirements = read(dev_path) if dev_path.exists() else ""
+check(
+    "-r requirements.txt" in dev_requirements
+    and "-c constraints.txt" in dev_requirements
+    and re.search(r"^pytest==", dev_requirements, flags=re.M) is not None,
+    "requirements-dev.txt adds pytest with runtime + constraints",
+    "backend/requirements-dev.txt must include -r requirements.txt, -c constraints.txt and a pinned pytest",
+)
+check(re.search(r"^pytest==", requirements, flags=re.M) is None, "Production requirements exclude pytest", "backend/requirements.txt must not install pytest in production")
+
 # 7. Vercel configuration: one dynamic file, no placeholder destination -------------------
 vercel_mjs = ROOT / "frontend" / "vercel.mjs"
 vercel_json = ROOT / "frontend" / "vercel.json"

@@ -10,7 +10,11 @@ import tempfile
 from urllib.parse import urlsplit
 
 from app.config import Settings, is_placeholder_database_url
-from app.migrations import MigrationError, validate_database_url
+from app.migrations import (
+    MigrationError,
+    validate_database_url,
+    validate_migration_database_url,
+)
 from app.rag.embeddings import is_configured
 from app.security.integrity import key_status
 
@@ -51,16 +55,25 @@ def find_production_problems(settings: Settings) -> list[str]:
     if is_placeholder_database_url(settings.database_url):
         problems.append("DATABASE_URL is missing or still a placeholder (PostgreSQL/Neon is required).")
     else:
-        for name, value in (
-            ("DATABASE_URL", settings.database_url),
-            ("DATABASE_URL_DIRECT", settings.database_url_direct),
-        ):
-            if not value.strip():
-                continue
-            try:
-                validate_database_url(value, allow_local=True)
-            except MigrationError as exc:
-                problems.append(f"{name}: {exc}")
+        try:
+            validate_database_url(settings.database_url, allow_local=True)
+        except MigrationError as exc:
+            problems.append(f"DATABASE_URL: {exc}")
+
+    # Migrations take a session-level advisory lock, which Neon only guarantees on a
+    # direct (non-pooler) connection. Production must always configure one; migrations
+    # never fall back to the pooled DATABASE_URL.
+    direct_dsn = settings.database_url_direct.strip()
+    if not direct_dsn:
+        problems.append(
+            "DATABASE_URL_DIRECT is required in production. Set the direct (non-pooler) "
+            "Neon connection string; migrations never fall back to the pooled DATABASE_URL."
+        )
+    else:
+        try:
+            validate_migration_database_url(direct_dsn, allow_local=False)
+        except MigrationError as exc:
+            problems.append(str(exc))
     if _missing_or_placeholder(settings.jwt_secret) or len(settings.jwt_secret.strip()) < 32:
         problems.append("JWT_SECRET is missing, still the placeholder, or shorter than 32 characters.")
     if not settings.email_provider:
@@ -155,11 +168,6 @@ def find_production_warnings(settings: Settings) -> list[str]:
             "REFRESH_COOKIE_PATH is /auth. Behind a same-origin /api proxy (the Vercel rewrite), "
             "set REFRESH_COOKIE_PATH=/api/auth or the browser will not send the refresh cookie "
             "back and users will be logged out after the 15-minute access token expires."
-        )
-    if not settings.database_url_direct.strip():
-        warnings.append(
-            "DATABASE_URL_DIRECT is not set; migrations use DATABASE_URL, which is normally the "
-            "pooled Neon endpoint. Set the direct (non-pooler) Neon URL for predictable migrations."
         )
     if settings.max_file_size_mb > 4 or settings.max_files_per_upload > 1:
         warnings.append(

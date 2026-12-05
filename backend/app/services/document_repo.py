@@ -11,7 +11,7 @@ from typing import Literal, Protocol
 from app.auth.repository import as_datetime, dict_row, iso
 from app.config import Settings, get_settings, is_placeholder_database_url
 from app.errors import AppError
-from app.migrations import run_migrations
+from app.migrations import resolve_migration_dsn, run_migrations, validate_migration_database_url
 
 
 @dataclass(frozen=True)
@@ -109,9 +109,11 @@ class MemoryDocumentRepository:
 
 
 class PostgresDocumentRepository:
-    def __init__(self, dsn: str, migration_dsn: str | None = None) -> None:
+    def __init__(self, dsn: str, migration_dsn: str) -> None:
         self._dsn = dsn
-        self._migration_dsn = migration_dsn or dsn
+        # Migrations always use the direct endpoint and never fall back to the pooled DSN.
+        self._migration_dsn = (migration_dsn or "").strip()
+        validate_migration_database_url(self._migration_dsn, allow_local=True)
         self._pool = None
         self._lock = asyncio.Lock()
 
@@ -222,9 +224,9 @@ def build_document_repository(settings: Settings | None = None) -> DocumentRepos
                 "DATABASE_NOT_CONFIGURED",
                 "DATABASE_URL is required in production. In-memory storage is never used in production.",
             )
-        return PostgresDocumentRepository(dsn, settings.database_url_direct.strip() or None)
+        return PostgresDocumentRepository(dsn, resolve_migration_dsn(settings))
     if dsn and not is_placeholder_database_url(dsn):
-        return PostgresDocumentRepository(dsn, settings.database_url_direct.strip() or None)
+        return PostgresDocumentRepository(dsn, resolve_migration_dsn(settings))
     return MemoryDocumentRepository()
 
 

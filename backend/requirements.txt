@@ -1,9 +1,10 @@
 # DocuMind backend. Every package is pinned to an exact version so that the server you deploy
 # is the one that was tested. Phase 1 versions were checked on PyPI on 2026-11-28; the
-# Phase 2 versions below are the ones that passed the full test suite on Python 3.11.18
-# (Phase 4, 2026-11-29). To upgrade a package: change it, run the tests, redeploy.
+# Phase 2 versions below target the Render runtime, Python 3.11.11 (local QA: 3.11.9).
+# To upgrade a package: change it, run the tests, redeploy.
 # Later phases ADD packages here; nothing is removed.
 fastapi==0.165.0
+starlette==1.10.0          # imported directly by middleware and error handlers
 uvicorn==0.55.0
 pydantic==2.14.4
 pydantic-settings==2.16.3
@@ -27,6 +28,6 @@ email-validator==2.4.0    # normalized email validation (syntax only, no DNS loo
 # --- production server ---
 gunicorn==23.0.0
 
-# --- testing ---
-pytest==9.2.0
+# --- HTTP client (runtime: R2 and Resend; also used by the test client) ---
 httpx==0.29.0
+# Development-only packages live in requirements-dev.txt, not here.

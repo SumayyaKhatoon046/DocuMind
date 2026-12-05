@@ -40,6 +40,8 @@ def prod_env(monkeypatch, tmp_path):
         "EMBEDDING_DIMENSIONS": "8",
         # Day 2: fake values are enough for startup checks; no connection is made here.
         "DATABASE_URL": "postgresql://user:pass@localhost:5432/documind?sslmode=disable",
+        # Required for migrations: direct (non-pooler) Neon endpoint.
+        "DATABASE_URL_DIRECT": "postgresql://user:pass@direct.example.com:5432/documind?sslmode=require",
         "JWT_SECRET": "j" * 48,
         "EMAIL_PROVIDER": "resend",
         "RESEND_API_KEY": "re_test_key_not_real",

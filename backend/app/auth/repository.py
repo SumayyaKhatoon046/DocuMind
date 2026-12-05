@@ -13,7 +13,7 @@ from typing import Literal, Protocol
 
 from app.config import Settings, is_placeholder_database_url
 from app.errors import AppError
-from app.migrations import run_migrations
+from app.migrations import resolve_migration_dsn, run_migrations, validate_migration_database_url
 
 logger = logging.getLogger("documind")
 
@@ -309,10 +309,12 @@ class MemoryAuthRepository:
 class PostgresAuthRepository:
     """Real PostgreSQL repository. Schema is created idempotently on first connection."""
 
-    def __init__(self, dsn: str, migration_dsn: str | None = None) -> None:
+    def __init__(self, dsn: str, migration_dsn: str) -> None:
         self._dsn = dsn
-        # Neon pooler URLs are for short app queries; migrations use the direct endpoint.
-        self._migration_dsn = migration_dsn or dsn
+        # Neon pooler URLs are for short app queries; migrations always use the direct
+        # endpoint and never fall back to the pooled DSN.
+        self._migration_dsn = (migration_dsn or "").strip()
+        validate_migration_database_url(self._migration_dsn, allow_local=True)
         self._pool = None
         self._lock = asyncio.Lock()
 
@@ -642,7 +644,7 @@ def build_repository(settings: Settings) -> AuthRepository:
                 "DATABASE_NOT_CONFIGURED",
                 "DATABASE_URL is still a placeholder. The administrator must set a real connection string.",
             )
-        return PostgresAuthRepository(dsn, settings.database_url_direct.strip() or None)
+        return PostgresAuthRepository(dsn, resolve_migration_dsn(settings))
     if settings.is_production:
         raise AppError(
             503,

@@ -111,8 +111,9 @@ class Settings(BaseSettings):
     # PostgreSQL/Neon connection string. Required in production; when it is empty in
     # development the API uses a PROCESS-LOCAL repository that disappears on restart.
     database_url: str = ""
-    # Optional DIRECT (non-pooled) Neon URL. When set, migrations use it and the app keeps
-    # using the pooled DATABASE_URL. Never required for local development.
+    # DIRECT (non-pooled) Neon URL. Required in production: migrations use only this URL
+    # and never fall back to the pooled DATABASE_URL. Local development may omit it and
+    # use a localhost DATABASE_URL instead.
     database_url_direct: str = ""
     # Secret for signing short-lived access tokens (HS256). Never sent to the browser.
     jwt_secret: str = ""

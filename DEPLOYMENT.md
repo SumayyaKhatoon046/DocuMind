@@ -20,6 +20,9 @@
 - **Survives:** accounts, sessions, refresh tokens, email tokens, document ownership rows in Neon.
 - **Lost on restart, redeploy, crash, or idle spin-down:** uploaded files, extracted text, chunks,
   FAISS indexes, and the document list stored on the Render local disk.
+- **Orphaned metadata:** Neon keeps the `documents` rows, so a restart can leave rows whose
+  uploaded file, chunks, and index no longer exist. The API hides them (the list is empty) and
+  chat reports `NO_DOCUMENTS`; the rows are not automatically deleted.
 - The app logs a startup warning describing this temporary-storage behaviour. The UI tells users
   that documents may need re-uploading after a restart.
 
@@ -40,7 +43,7 @@ real values.
 | `STORAGE_DIR` | yes | `/tmp/documind` | Writable but disposable on Render Free. |
 | `REFRESH_COOKIE_PATH` | yes | `/api/auth` | Must match the Vercel `/api` prefix or refresh/logout cookies will not be sent. |
 | `DATABASE_URL` | yes | `postgresql://USER:PASSWORD@<neon-pooled-host>/DB?sslmode=require` | Pooled Neon URL used by the running app. |
-| `DATABASE_URL_DIRECT` | recommended | `postgresql://USER:PASSWORD@<neon-direct-host>/DB?sslmode=require` | Direct Neon URL used by migrations. |
+| `DATABASE_URL_DIRECT` | yes | `postgresql://USER:PASSWORD@<neon-direct-host>/DB?sslmode=require` | Direct (non-pooler) Neon URL used by migrations. Required: the session advisory lock is only safe on a direct connection. |
 | `JWT_SECRET` | yes | `REPLACE_WITH_32_PLUS_RANDOM_CHARACTERS` | HS256 access-token signing; at least 32 characters. |
 | `INDEX_SIGNING_KEY` | yes | `REPLACE_WITH_32_PLUS_RANDOM_CHARACTERS` | Signs local index artifacts; at least 32 characters. |
 | `GOOGLE_API_KEY` | yes | `REPLACE_WITH_GEMINI_KEY` | Gemini embeddings and chat. `GEMINI_API_KEY` is accepted as an alias. |
@@ -115,11 +118,16 @@ stays first-party. The backend must use `REFRESH_COOKIE_PATH=/api/auth`.
 
 - **Pooled** (`-pooler`): PgBouncer in transaction mode. Best for the running app because it
   multiplexes many short-lived connections. The app uses a small async pool per repository.
-- **Direct** (no `-pooler`): a normal PostgreSQL session. Used by the migration runner for
-  predictable transactional behaviour and session-level features.
-- If the direct host is unreachable from Render's build environment, either use the pooled URL for
-  both variables, or run `python scripts/migrate.py --apply` once from a machine that can reach
-  Neon. The app also runs migrations lazily on first database-pool creation.
+- **Direct** (no `-pooler`): a normal PostgreSQL session. **Required** for migrations:
+  the session-level advisory lock is only guaranteed on a direct connection.
+- `DATABASE_URL_DIRECT` must always be the direct URL. Never point it at the pooled host,
+  even if the direct host is temporarily unreachable: production startup fails without it.
+  The Render build command runs `python scripts/migrate.py --apply`, so the direct Neon host
+  must be reachable from the Render build environment. If it is not, the build fails; running
+  the migration once from another machine does not make the Render build succeed. In that
+  case, make the direct host reachable from Render or adjust the build command (for example,
+  run migrations from a step that can reach Neon). The app also runs migrations lazily on
+  first database-pool creation.
 
 ### Branch recommendation
 
@@ -151,13 +159,18 @@ A domain mismatch or unverified domain usually appears as a provider rejection. 
 1. Create a Blueprint or web service from the repository. The Blueprint file is `render.yaml`.
 2. Root directory: `backend`.
 3. Build command:
-   `pip install -r requirements.txt && python scripts/migrate.py --apply`
+   `pip install -r requirements.txt -c constraints.txt && python scripts/migrate.py --apply`
 4. Start command:
    `gunicorn app.main:app -k uvicorn.workers.UvicornWorker --bind 0.0.0.0:$PORT --workers 1 --timeout 120`
 5. Health check: `/ready`. Liveness is also available at `/health`.
 6. Set every `sync: false` secret in the dashboard **before** the first deploy.
 7. Watch the build log for the migration step. A failed migration fails the build.
 8. Confirm `/ready` returns 200. If Neon is suspended, the first check may be slow; retry.
+
+Dependency installs are reproducible: `backend/constraints.txt` pins the important transitive
+packages (compiled wheels and the auth/HTTP stack) to the versions tested on Python 3.11. Update
+a pin only together with a full test run. `backend/requirements-dev.txt` adds `pytest` for local
+development and is never used by the Render build.
 
 Render Free limitations:
 
@@ -208,9 +221,33 @@ done, the Vercel build intentionally fails rather than deploying a placeholder d
 - Migrations run in two places:
   1. The Render build command (`python scripts/migrate.py --apply`).
   2. Lazily on the first database-pool creation by the auth and document repositories.
-- `scripts/migrate.py` uses `DATABASE_URL_DIRECT` when set, otherwise `DATABASE_URL`.
-- A missing or placeholder URL returns exit code 2 and fails the Render build.
+- `scripts/migrate.py` uses **only** `DATABASE_URL_DIRECT`; it never falls back to the pooled
+  `DATABASE_URL`. The URL is validated before any connection: missing, blank, placeholder,
+  non-TLS, or a `-pooler` hostname returns exit code 2 and fails the Render build.
+- The auth and document repositories use the same direct DSN for their lazy first-run
+  migrations; ordinary application queries keep using the pooled `DATABASE_URL`.
+- Runners serialize on a PostgreSQL **session** advisory lock (`MIGRATION_LOCK_KEY` in
+  `backend/app/migrations.py`), so two builds cannot apply migrations concurrently. Session
+  advisory locks require the direct endpoint; Neon's transaction-pooled PgBouncer endpoint
+  does not guarantee them.
 - Do not write destructive down-migrations. Fix a bad migration with a new forward migration.
+
+### Before the first production migration (mandatory)
+
+Create a restorable point **before** the first build runs `python scripts/migrate.py --apply`:
+
+1. In the Neon Console, create a **backup / restore point** (or a dedicated snapshot or branch)
+   for the deployment branch. Use the feature available on your Neon plan. This guide does not
+   create, reset, or modify any Neon branch for you.
+2. Record the restore point's name or ID, its timestamp, and the branch it covers in your private
+   deployment notes. Do not commit project identifiers you consider sensitive.
+3. Confirm how to restore it: Neon restores a branch from the chosen point. Rehearse on a
+   non-production branch if possible.
+4. Only then run the first production migration. If it fails, stop and restore the point before
+   retrying; do not layer another migration on a half-applied schema.
+
+A backup is mandatory because an application rollback does not undo schema changes or restore
+deleted rows.
 
 ## Upload size and proxy timeout
 
@@ -303,12 +340,27 @@ These are deliberate fail-safes, not suggestions:
 - [ ] Render logs show the temporary-storage warning.
 - [ ] Browser devtools/network show no API keys or secrets.
 
+## Recruiter demo checklist
+
+- [ ] Open the backend `/health` URL about a minute before the demo so Render wakes from idle.
+- [ ] Sign in and upload the documents you will discuss shortly before presenting.
+- [ ] Confirm the document list shows them and a test question returns a cited answer.
+- [ ] Keep the demo short; Render Free sleeps after ~15 minutes idle and its disk is disposable.
+- [ ] If the page is used after a restart, re-upload the documents and explain why.
+- [ ] Do not promise persistent document storage: accounts and sessions persist, documents may not.
+
 ## Rollback
+
+**Application code rollback is not a database restore.** Redeploying old code changes only which
+code runs; it does not revert schema changes or bring back deleted rows.
 
 1. **Frontend:** redeploy the previous Vercel deployment.
 2. **Backend:** redeploy the previous Render deploy. Do not run destructive down-migrations.
-3. **Database:** migrations are additive. Roll back by deploying a compatible previous app version;
-   fix bad schema changes with a new forward migration.
+3. **Database (schema/data):** migrations are additive, so the normal rollback is to deploy the
+   previous compatible app version and keep the newer schema. If a migration or data change is
+   actually wrong, restore the Neon backup/restore point recorded before the first production
+   migration (see “Before the first production migration”). That discards everything written
+   after the restore point. Fix a bad schema change with a new forward migration.
 4. **Storage:** there is no persistent disk. Documents uploaded before a restart are already gone;
    users must re-upload. Do not claim otherwise in the UI.
 
@@ -327,7 +379,7 @@ These are deliberate fail-safes, not suggestions:
 | `413` on upload | Proxy/body limit | Lower `MAX_FILE_SIZE_MB` or `MAX_FILES_PER_UPLOAD`. |
 | `ROUTER_EXTERNAL_TARGET_ERROR` | Vercel 120 s proxy timeout | Lower upload size or Gemini timeouts. |
 | Production refuses to start | Missing/placeholder env vars, bad `ALLOWED_ORIGINS`, or storage not writable | Read the Render log; it lists every problem. |
-| Build fails at migration | `DATABASE_URL`/`DATABASE_URL_DIRECT` missing, placeholder, or missing `sslmode=require` | Fix the URL; use the pooled URL or run migrations locally. |
+| Build fails at migration | `DATABASE_URL_DIRECT` missing, blank, placeholder, pooled (`-pooler`), or missing `sslmode=require` | Set `DATABASE_URL_DIRECT` to the direct (non-pooler) Neon URL. Never use the pooled URL for migrations. |
 | Unexpected `429` | Per-client / per-email / global auth limits | Normal for a demo; wait, or raise the limits deliberately. Check which bucket was hit. |
 
 ## Security notes
