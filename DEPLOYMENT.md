@@ -586,11 +586,23 @@ deleted rows.
 
 ## Auth rate limiting behind the proxy
 
-- Auth requests are limited three ways: per client, per email/token, and one shared global
-  ceiling (`AUTH_GLOBAL_RATE_LIMIT_PER_MINUTE`, default `300`).
-- The per-client bucket uses a valid `X-Session-ID` when present and falls back to the direct
-  peer IP. This avoids putting every user behind the Vercel -> Render proxy into one tiny
-  bucket. Forwarded headers are never read by the application.
+- Auth requests are limited four ways (all sliding 60-second windows; counters are
+  in-memory and process-local): session/client bucket (30/min,
+  `AUTH_IP_RATE_LIMIT_PER_MINUTE`), peer-IP bucket (120/min,
+  `AUTH_PEER_IP_RATE_LIMIT_PER_MINUTE`), per-email/token bucket (10/min,
+  `AUTH_EMAIL_RATE_LIMIT_PER_MINUTE`, only where the endpoint supplies an email/token
+  identity), and one shared global authentication ceiling (300/min,
+  `AUTH_GLOBAL_RATE_LIMIT_PER_MINUTE`).
+- The session/client bucket uses a valid canonical `X-Session-ID` (UUIDv4) when present and
+  falls back to the direct peer IP when it is missing or malformed. This avoids putting
+  every user behind the Vercel -> Render proxy into one tiny bucket, but it is a fairness
+  subdivision, not a rotation-resistant ceiling: a caller who rotates UUIDv4 session IDs
+  gets a fresh session bucket each time. Rotation does **not** bypass the other independent
+  controls — the peer-IP, per-email/token (where applicable) and global ceilings still
+  apply, joined by per-account login backoff. The effective rotation-resistant ceilings are
+  therefore 120/min per peer IP, 10/min per email/token, and 300/min globally; the 30/min
+  session bucket must not be read as a reliable per-user limit. Forwarded headers are never
+  read by the application code itself.
 - `render.yaml` sets `FORWARDED_ALLOW_IPS=127.0.0.1` instead of Render's Python default of
   `*`. This is deliberately conservative:
   - If Render's proxy connects from loopback, Uvicorn extracts the rightmost untrusted
@@ -600,10 +612,14 @@ deleted rows.
     but the real client IP may not be available.
   - Render does not document the proxy's source address, so the exact case cannot be verified
     from this repository. The app does not depend on the real IP for authorization.
-- Refresh and logout do not use an email bucket: they carry no email address, and a shared
-  constant key would throttle all users together.
-- Limiters are in-memory and per process. `--workers 1` keeps the ceilings exact; scaling to
-  more workers multiplies them. A restart resets the counters.
+- Refresh, logout and the MFA step endpoints do not use an email bucket: they carry no
+  email address, and a shared constant key would throttle all users together. They remain
+  covered by the session/client, peer-IP and global buckets (and, for MFA steps, the
+  per-user MFA attempt limiter).
+- Limiters are in-memory and process-local. `--workers 1` keeps the ceilings exact; scaling
+  to more workers or instances multiplies them and splits the counters, so shared-state
+  rate-limit coordination would be required before any multi-worker/multi-instance
+  deployment. A restart resets the counters.
 
 ## Deletion, worker lifecycle and shutdown
 

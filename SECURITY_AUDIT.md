@@ -11,7 +11,7 @@ Gemini, SMTP or HIBP call was made, and no migration was applied to a live datab
 
 | Batch 1 control | State | Evidence |
 |---|---|---|
-| Auth rate-limit bypass via session-ID rotation | Fixed: per-peer-IP limiter in addition to per-client/per-email/global (`app/auth/deps.py`, `app/main.py`) | `tests/test_batch1_group_a.py::test_task1_*` |
+| Auth rate-limit bypass via session-ID rotation | Mitigated: per-peer-IP limiter in addition to per-client/per-email/global; the session bucket remains rotatable, so the rotation-resistant ceilings are peer-IP/per-email/global (see DEPLOYMENT.md, "Auth rate limiting behind the proxy") (`app/auth/deps.py`, `app/main.py`) | `tests/test_batch1_group_a.py::test_task1_*` |
 | Upload/chat limits bypassed by a second login session | Fixed: both limiters key by authenticated user ID | `test_task2_*` |
 | Unbounded background processing | Bounded: per-process semaphore (`MAX_CONCURRENT_PROCESSING_JOBS`, default 2) around the whole processing job | `test_task3_*` |
 | Oversized bodies on newer auth routes | Fixed: 16 KiB prefix limit for all of `/auth/` in `BodySizeLimitMiddleware` | `test_task4_*` |

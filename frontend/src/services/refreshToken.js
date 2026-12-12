@@ -44,6 +44,11 @@ export function shouldAttemptRefresh(error) {
   return true;
 }
 
+/** True only for an HTTP 401 response error. Pure: no side effects, safe on any value. */
+export function isUnauthorizedError(error) {
+  return error?.response?.status === 401;
+}
+
 /** A retried request that still 401s means auth is dead: clear + send to login. */
 export function shouldClearAuthOnUnauthorized(error) {
   const config = error?.config;

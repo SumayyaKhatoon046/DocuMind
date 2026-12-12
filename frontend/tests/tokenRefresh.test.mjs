@@ -4,6 +4,7 @@ import {
   NON_REFRESHABLE_AUTH_PATHS,
   isAuthEndpoint,
   isNonRefreshableAuthPath,
+  isUnauthorizedError,
   normalizePath,
   shouldAttemptRefresh,
   shouldClearAuthOnUnauthorized,
@@ -77,4 +78,22 @@ test("N concurrent 401s + single-flight => exactly one refresh; all retried once
 
   assert.equal(refreshCalls, 1);
   assert.equal(refreshes.filter(Boolean).length, 5);
+});
+
+test("isUnauthorizedError: true only for HTTP 401 responses", () => {
+  assert.equal(isUnauthorizedError({ response: { status: 401 } }), true);
+  assert.equal(isUnauthorizedError(unauthorized("/auth/account/delete")), true);
+});
+
+test("isUnauthorizedError: false for other statuses and malformed/network errors", () => {
+  for (const status of [400, 403, 429, 500]) {
+    assert.equal(isUnauthorizedError({ response: { status } }), false, String(status));
+  }
+  assert.equal(isUnauthorizedError({ request: {} }), false); // network error, no response
+  assert.equal(isUnauthorizedError({ code: "ERR_NETWORK" }), false);
+  assert.equal(isUnauthorizedError({ code: "ECONNABORTED" }), false); // timeout-style
+  assert.equal(isUnauthorizedError(null), false);
+  assert.equal(isUnauthorizedError(undefined), false);
+  assert.equal(isUnauthorizedError({}), false);
+  assert.equal(isUnauthorizedError({ response: {} }), false);
 });

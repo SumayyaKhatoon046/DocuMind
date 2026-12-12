@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext.jsx";
 import * as authApi from "../services/auth.js";
 import { errorMessage } from "../services/api.js";
+import { isUnauthorizedError } from "../services/refreshToken.js";
 
 const inputClass =
   "w-full rounded-xl border border-home-border bg-bg/70 px-4 py-2.5 text-home-text placeholder:text-home-muted/70 focus:border-gold/70 focus:outline-none focus:ring-2 focus:ring-gold/20";
@@ -215,6 +216,14 @@ export default function AccountPanel() {
         state: { authNotice: data?.message ?? "Your account was deleted." },
       });
     } catch (err) {
+      if (isUnauthorizedError(err)) {
+        clearAuth();
+        navigate("/login", {
+          replace: true,
+          state: { authNotice: "Your session has expired. Please sign in again." },
+        });
+        return;
+      }
       setMessage({ type: "error", text: errorMessage(err) });
       setConfirmingDelete(false);
     } finally {
