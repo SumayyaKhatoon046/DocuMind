@@ -67,10 +67,10 @@ def test_dev_requirements_add_constraints_and_pytest():
     assert re.search(r"^pytest==9\.2\.0$", text, flags=re.M) is not None
 
 
-def test_render_build_applies_constraints():
+def test_render_build_applies_constraints_without_migrations():
     render = _text(ROOT / "render.yaml")
     assert "pip install -r requirements.txt -c constraints.txt" in render
-    assert "python scripts/migrate.py --apply" in render
+    assert "migrate.py" not in render
 
 
 def test_docs_explain_the_reproducible_install():

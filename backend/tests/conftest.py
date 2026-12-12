@@ -1,9 +1,37 @@
 import os
+import sys
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app.config import get_settings
+from app.config import Settings, get_settings
+
+# Test-process hard guarantee: backend/.env is never consulted.
+# 1. Disable the dotenv source before any Settings instance exists (conftest is imported
+#    before test modules and fixtures).
+Settings.model_config["env_file"] = None
+
+_BACKEND_ENV = Path(__file__).resolve().parents[1] / ".env"
+
+
+def _block_backend_env(event: str, args: tuple) -> None:
+    """Audit hook: refuse to open the exact backend/.env path (nothing is read)."""
+    if event != "open" or not args or isinstance(args[0], int):
+        return
+    try:
+        target = os.fsdecode(args[0])
+    except (TypeError, ValueError):
+        return
+    if os.path.basename(target) != ".env":
+        return
+    if os.path.normcase(os.path.abspath(target)) == os.path.normcase(
+        os.path.abspath(_BACKEND_ENV)
+    ):
+        raise RuntimeError("backend/.env must not be opened during tests")
+
+
+sys.addaudithook(_block_backend_env)
 
 GOOD_KEY = "k" * 48
 
@@ -20,6 +48,11 @@ def make_client(monkeypatch, tmp_path):
             "APP_ENV": "development",
             "DATABASE_URL": "",
             "DATABASE_URL_DIRECT": "",
+            # Never contact the live HIBP range service from tests, even in
+            # production-mode fixtures. Tests that exercise the check set it to
+            # "true" explicitly (make_api env wins, as it is set before this runs)
+            # and monkeypatch the fetch seam.
+            "BREACHED_PASSWORD_CHECK_ENABLED": "false",
             "EMAIL_PROVIDER": "",
             "DEV_PRINT_EMAIL_TOKENS": "false",
             "RESEND_API_KEY": "",

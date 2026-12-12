@@ -1,4 +1,6 @@
 """Email provider behavior tests. No real credentials used; external delivery is NOT RUN."""
+import ssl
+
 import pytest
 
 from app.auth import service
@@ -68,3 +70,44 @@ def test_resend_sender_reports_failure_without_leaking_secret(monkeypatch):
     monkeypatch.setattr("app.auth.email.httpx.post", lambda *a, **k: Resp())
     sender = ResendEmailSender()
     assert sender.send_verification("user@example.com", "token", settings) is False
+
+
+def test_starttls_is_given_a_verifying_context(monkeypatch):
+    captured = {}
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout=None):
+            captured["host"] = host
+            captured["port"] = port
+            captured["timeout"] = timeout
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def starttls(self, context=None):
+            captured["context"] = context
+
+        def login(self, username, password):
+            captured["login"] = (username, password)
+
+        def send_message(self, message):
+            captured["message"] = message
+
+    monkeypatch.setattr("app.auth.email.smtplib.SMTP", FakeSMTP)
+    settings = Settings(
+        email_provider="smtp",
+        smtp_host="smtp.example.com",
+        smtp_port=587,
+        smtp_from="DocuMind <noreply@example.com>",
+    )
+
+    assert SmtpEmailSender().send_verification("user@example.com", "token", settings) is True
+
+    context = captured["context"]
+    assert isinstance(context, ssl.SSLContext)
+    assert context.check_hostname is True
+    assert context.verify_mode == ssl.CERT_REQUIRED
+

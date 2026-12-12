@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, NavLink } from "react-router-dom";
 import { Menu, X } from "lucide-react";
 import { useAuth } from "../../auth/AuthContext.jsx";
@@ -19,7 +19,19 @@ const ghostBtn =
 export default function Navbar() {
   const { isAuthenticated, loading } = useAuth();
   const [open, setOpen] = useState(false);
+  const menuButtonRef = useRef(null);
+  const menuRef = useRef(null);
   const authed = !loading && isAuthenticated;
+
+  // Keyboard users land inside the opened menu; Escape closes it and returns focus.
+  useEffect(() => {
+    if (open) menuRef.current?.querySelector("a, button")?.focus();
+  }, [open]);
+
+  function closeMenu(returnFocus = true) {
+    setOpen(false);
+    if (returnFocus) menuButtonRef.current?.focus();
+  }
 
   return (
     <header className="sticky top-0 z-40 border-b border-[#31534B] bg-[#071B1A]/90 backdrop-blur">
@@ -57,11 +69,12 @@ export default function Navbar() {
         </div>
 
         <button
+          ref={menuButtonRef}
           type="button"
           aria-label={open ? "Close menu" : "Open menu"}
           aria-expanded={open}
           aria-controls="mobile-menu"
-          onClick={() => setOpen((v) => !v)}
+          onClick={() => (open ? closeMenu(true) : setOpen(true))}
           className="inline-flex items-center justify-center rounded-md border border-[#31534B] p-2 text-[#F7F4EC] md:hidden"
         >
           {open ? <X className="h-5 w-5" aria-hidden="true" /> : <Menu className="h-5 w-5" aria-hidden="true" />}
@@ -69,7 +82,17 @@ export default function Navbar() {
       </nav>
 
       {open && (
-        <div id="mobile-menu" className="border-t border-[#31534B] bg-[#0B2926] px-4 py-4 md:hidden">
+        <div
+          id="mobile-menu"
+          ref={menuRef}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              closeMenu(true);
+            }
+          }}
+          className="border-t border-[#31534B] bg-[#0B2926] px-4 py-4 md:hidden"
+        >
           <ul className="flex flex-col gap-1">
             {links.map((l) => (
               <li key={l.to}>

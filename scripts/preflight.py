@@ -9,9 +9,10 @@ things that most often go wrong when deploying:
   * no junk folders (node_modules, venv, __pycache__, dist, .git) tracked by Git
   * no hardcoded localhost in the frontend (except the development-only fallback)
   * CORS reads ALLOWED_ORIGINS and never uses "*"
-  * render.yaml: 0.0.0.0, $PORT, /ready health check, migrations, full Python version,
+  * render.yaml: 0.0.0.0, $PORT, /ready health check, NO migrations in build/start
+    (migrations are a separate operator-approved CLI step), full Python version,
     proxy-safe upload limits and secrets that are not stored in the file
-  * frontend/vercel.mjs: exactly one Vercel config, RENDER_BACKEND_URL based, SPA fallback last
+  * frontend/vercel.ts: exactly one Vercel config, RENDER_BACKEND_URL based, SPA fallback last
   * .python-version exists, is a full version, and matches render.yaml
 Exit code 0 = all checks passed, 1 = at least one problem.
 """
@@ -136,7 +137,13 @@ for path in all_files():
     for match in ASSIGNED.finditer(text):
         value = match.group(2)
         # Placeholders and empty values are fine. Anything else (when in a non-test file) is not.
-        harmless = value.startswith(("REPLACE_", "<", "$", "your", "...")) or value in {"", "''", '""'}
+        # The one exact exception is the hermetic dummy signing key CI sets for the
+        # test suite (.github/workflows/ci.yml): it is not a production secret, and
+        # any OTHER value in that file is still flagged.
+        harmless = (
+            value.startswith(("REPLACE_", "<", "$", "your", "..."))
+            or value in {"", "''", '""', "ci-test-signing-key-not-a-production-secret-0123456789"}
+        )
         if not harmless and "tests/" not in rel(path):
             leaks.append(f"{rel(path)}: {match.group(1)} is set to a real-looking value")
 check(not leaks, "No keys or secrets found in project files", "Possible secrets: " + "; ".join(leaks))
@@ -153,7 +160,7 @@ check(not local_refs, "Frontend has no hardcoded localhost (only the dev fallbac
 frontend_env = read(ROOT / "frontend" / ".env.example")
 names = re.findall(r"^([A-Z_][A-Z0-9_]*)=", frontend_env, flags=re.M)
 check(names and all(name.startswith("VITE_") for name in names), "frontend/.env.example has only VITE_ variables", f"Unexpected variables in frontend/.env.example: {names}")
-check("vercel.mjs" in frontend_env and "RENDER_BACKEND_URL" in frontend_env, "frontend/.env.example documents vercel.mjs and RENDER_BACKEND_URL", "frontend/.env.example must explain the vercel.mjs + RENDER_BACKEND_URL routing")
+check("vercel.ts" in frontend_env and "RENDER_BACKEND_URL" in frontend_env, "frontend/.env.example documents vercel.ts and RENDER_BACKEND_URL", "frontend/.env.example must explain the vercel.ts + RENDER_BACKEND_URL routing")
 
 # 4. CORS reads the environment and never uses a wildcard ---------------------------------
 main_py = read(ROOT / "backend" / "app" / "main.py")
@@ -169,14 +176,16 @@ check("--workers 1" in start_cmd, "Start command uses exactly one worker", "rend
 check("gunicorn app.main:app" in start_cmd and "uvicorn.workers.UvicornWorker" in start_cmd, "Start command uses Gunicorn with Uvicorn workers", "render.yaml startCommand should run Gunicorn with uvicorn.workers.UvicornWorker")
 build = re.search(r"^\s*buildCommand:\s*(.+)$", render, flags=re.M)
 build_cmd = build.group(1) if build else ""
-check("pip install -r requirements.txt" in build_cmd and "python scripts/migrate.py --apply" in build_cmd, "Build command installs dependencies and applies migrations", "render.yaml buildCommand must run pip install and python scripts/migrate.py --apply")
+check("pip install -r requirements.txt" in build_cmd and "migrate.py" not in build_cmd and "migrate.py" not in start_cmd, "Build command installs dependencies and never applies migrations", "render.yaml build/start commands must not run migrations; applying them is a separate operator-approved scripts/migrate.py step")
+for migration in ("001_auth.sql", "002_documents.sql", "003_mfa.sql", "004_mfa_recovery_codes.sql"):
+    check((ROOT / "backend" / "migrations" / migration).is_file(), f"required migration {migration} exists", f"required migration backend/migrations/{migration} is missing")
 check(re.search(r"healthCheckPath:\s*/ready\b", render) is not None, "Render health check path is /ready", "render.yaml needs healthCheckPath: /ready (the database-aware readiness probe)")
 yaml_version = re.search(r'key:\s*PYTHON_VERSION\s*\n\s*value:\s*"?(\d+\.\d+\.\d+)"?', render)
 check(yaml_version is not None, "render.yaml sets a full PYTHON_VERSION", "render.yaml needs PYTHON_VERSION as a FULL version like 3.11.11")
 
 expected_values = {
     "APP_ENV": "production",
-    "STORAGE_BACKEND": "local",
+    "STORAGE_BACKEND": "r2",
     "STORAGE_DIR": "/tmp/documind",
     "REFRESH_COOKIE_PATH": "/api/auth",
     "MAX_FILE_SIZE_MB": "4",
@@ -250,19 +259,25 @@ check(
 )
 check(re.search(r"^pytest==", requirements, flags=re.M) is None, "Production requirements exclude pytest", "backend/requirements.txt must not install pytest in production")
 
-# 7. Vercel configuration: one dynamic file, no placeholder destination -------------------
-vercel_mjs = ROOT / "frontend" / "vercel.mjs"
+# 7. Vercel configuration: one dynamic entry point, no placeholder destination ------------
+# vercel.ts is the supported programmatic config filename; the logic it re-exports
+# lives in vercel.config.mjs, which is NOT itself a Vercel configuration filename.
+vercel_ts = ROOT / "frontend" / "vercel.ts"
 vercel_json = ROOT / "frontend" / "vercel.json"
-check(vercel_mjs.exists(), "frontend/vercel.mjs exists", "frontend/vercel.mjs is missing")
-check(not vercel_json.exists(), "Only one Vercel config file exists (vercel.mjs)", "frontend/vercel.json must be removed; Vercel allows one configuration file per project")
-vercel_text = read(vercel_mjs) if vercel_mjs.exists() else ""
-check("RENDER_BACKEND_URL" in vercel_text, "vercel.mjs reads RENDER_BACKEND_URL", "frontend/vercel.mjs must read the RENDER_BACKEND_URL environment variable")
-check("REPLACE_WITH" not in vercel_text and "onrender.com" not in vercel_text, "vercel.mjs has no hardcoded or placeholder backend host", "frontend/vercel.mjs must not contain a placeholder or hardcoded Render host")
-check('"/api/(.*)"' in vercel_text, "vercel.mjs forwards /api/* to the backend", "frontend/vercel.mjs must rewrite /api/(.*) to RENDER_BACKEND_URL")
-check('"/index.html"' in vercel_text, "vercel.mjs keeps the SPA fallback", "frontend/vercel.mjs must keep the /(.*) -> /index.html SPA fallback")
+vercel_mjs = ROOT / "frontend" / "vercel.mjs"
+vercel_logic = ROOT / "frontend" / "vercel.config.mjs"
+check(vercel_ts.exists(), "frontend/vercel.ts exists", "frontend/vercel.ts is missing")
+check(not vercel_json.exists() and not vercel_mjs.exists(), "Only one Vercel config file exists (vercel.ts)", "frontend/vercel.json and frontend/vercel.mjs must not exist; Vercel allows one configuration file per project (vercel.ts)")
+vercel_entry_text = read(vercel_ts) if vercel_ts.exists() else ""
+check("./vercel.config.mjs" in vercel_entry_text and "export const config" in vercel_entry_text, "vercel.ts re-exports the config from vercel.config.mjs", "frontend/vercel.ts must import buildConfig from ./vercel.config.mjs and export const config")
+vercel_text = read(vercel_logic) if vercel_logic.exists() else ""
+check("RENDER_BACKEND_URL" in vercel_text, "vercel.config.mjs reads RENDER_BACKEND_URL", "frontend/vercel.config.mjs must read the RENDER_BACKEND_URL environment variable")
+check("REPLACE_WITH" not in vercel_text and "onrender.com" not in vercel_text, "vercel.config.mjs has no hardcoded or placeholder backend host", "frontend/vercel.config.mjs must not contain a placeholder or hardcoded Render host")
+check('"/api/(.*)"' in vercel_text, "vercel.config.mjs forwards /api/* to the backend", "frontend/vercel.config.mjs must rewrite /api/(.*) to RENDER_BACKEND_URL")
+check('"/index.html"' in vercel_text, "vercel.config.mjs keeps the SPA fallback", "frontend/vercel.config.mjs must keep the /(.*) -> /index.html SPA fallback")
 
 deployment = read(ROOT / "DEPLOYMENT.md") if (ROOT / "DEPLOYMENT.md").exists() else ""
-check("RENDER_BACKEND_URL" in deployment and "vercel.mjs" in deployment, "DEPLOYMENT.md documents the new Vercel routing", "DEPLOYMENT.md must document RENDER_BACKEND_URL and frontend/vercel.mjs")
+check("RENDER_BACKEND_URL" in deployment and "vercel.ts" in deployment, "DEPLOYMENT.md documents the new Vercel routing", "DEPLOYMENT.md must document RENDER_BACKEND_URL and frontend/vercel.ts")
 check("frontend/vercel.json" not in deployment, "DEPLOYMENT.md has no stale vercel.json instructions", "DEPLOYMENT.md still tells the reader to edit frontend/vercel.json")
 
 # 8. .gitignore ---------------------------------------------------------------------------

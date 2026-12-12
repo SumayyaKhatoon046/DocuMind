@@ -1,7 +1,8 @@
 import { Lock } from "lucide-react";
 import { useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { submitResetPassword } from "../auth/formFlows.js";
+import { useUrlToken } from "../auth/useUrlToken.js";
 import AuthCard from "../components/auth/AuthCard.jsx";
 import {
   errorPanelClass,
@@ -16,10 +17,11 @@ import {
 } from "../components/auth/authStyles.js";
 import { resetPassword } from "../services/auth.js";
 
-// POST /auth/reset-password with the token from the URL query (?token=...).
+// POST /auth/reset-password with the token from the URL fragment (#token=...), or the
+// legacy query parameter (?token=...) during the transition. The token is stripped from
+// the address bar before submission.
 export default function ResetPasswordPage() {
-  const [searchParams] = useSearchParams();
-  const token = searchParams.get("token") || "";
+  const token = useUrlToken();
 
   const [password, setPassword] = useState("");
   const [passwordConfirm, setPasswordConfirm] = useState("");

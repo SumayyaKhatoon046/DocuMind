@@ -11,6 +11,7 @@ import json
 from fastapi.exceptions import HTTPException
 
 from app.errors import error_body
+from app.security.cache_control import is_sensitive_path
 
 _MESSAGE = "The upload is too large."
 _SMALL_MESSAGE = "The request is too large."
@@ -25,23 +26,42 @@ class BodyTooLarge(HTTPException):
 
 class BodySizeLimitMiddleware:
     """`path_limits` (Phase 3) maps an exact URL path to its own, smaller limit, e.g.
-    {"/chat": 50_000}. Every other path keeps `max_body_bytes`, exactly as in Phase 2."""
+    {"/chat": 50_000}. `prefix_limits` applies a smaller limit to any path matching a prefix
+    (e.g. {"/auth/": 16_384}). Every other path keeps `max_body_bytes`."""
 
-    def __init__(self, app, max_body_bytes: int, path_limits: dict[str, int] | None = None):
+    def __init__(
+        self,
+        app,
+        max_body_bytes: int,
+        path_limits: dict[str, int] | None = None,
+        prefix_limits: dict[str, int] | None = None,
+    ):
         self.app = app
         self.max_body_bytes = max_body_bytes
         self.path_limits = path_limits or {}
+        self.prefix_limits = prefix_limits or {}
 
-    async def _reject(self, send, message: str = _MESSAGE) -> None:
+    def _limit_for(self, path: str) -> int:
+        if path in self.path_limits:
+            return self.path_limits[path]
+        for prefix, limit in self.prefix_limits.items():
+            if path == prefix.rstrip("/") or path.startswith(prefix):
+                return limit
+        return self.max_body_bytes
+
+    async def _reject(self, send, message: str = _MESSAGE, *, sensitive: bool = False) -> None:
         body = json.dumps(error_body("PAYLOAD_TOO_LARGE", message)).encode()
+        headers = [
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(body)).encode()),
+        ]
+        if sensitive:
+            headers.append((b"cache-control", b"no-store"))
         await send(
             {
                 "type": "http.response.start",
                 "status": 413,
-                "headers": [
-                    (b"content-type", b"application/json"),
-                    (b"content-length", str(len(body)).encode()),
-                ],
+                "headers": headers,
             }
         )
         await send({"type": "http.response.body", "body": body})
@@ -51,12 +71,13 @@ class BodySizeLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
-        limit = self.path_limits.get(scope.get("path", ""), self.max_body_bytes)
+        path = scope.get("path", "")
+        limit = self._limit_for(path)
         too_large_text = _SMALL_MESSAGE if limit != self.max_body_bytes else _MESSAGE
 
         declared = dict(scope["headers"]).get(b"content-length", b"")
         if declared.isdigit() and int(declared) > limit:
-            await self._reject(send, too_large_text)
+            await self._reject(send, too_large_text, sensitive=is_sensitive_path(path))
             return
 
         received = 0

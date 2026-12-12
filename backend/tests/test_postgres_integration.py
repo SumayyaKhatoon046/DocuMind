@@ -44,6 +44,17 @@ def settings():
 
 @asynccontextmanager
 async def open_repos(settings):
+    # Pool creation no longer migrates. Apply the schema explicitly with the direct URL
+    # (idempotent and advisory-locked) before any schema-dependent behavior.
+    import psycopg
+
+    from app.migrations import resolve_migration_dsn, run_migrations
+
+    async with await psycopg.AsyncConnection.connect(
+        resolve_migration_dsn(settings)
+    ) as conn:
+        await run_migrations(conn)
+
     auth = PostgresAuthRepository(settings.database_url, settings.database_url_direct)
     documents = PostgresDocumentRepository(settings.database_url, settings.database_url_direct)
     await auth.ping()

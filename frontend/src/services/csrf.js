@@ -1,8 +1,13 @@
-// CSRF double-submit for /auth POSTs. The backend sets a READABLE `documind_csrf`
-// cookie; JavaScript copies it into the X-CSRF-Token header. The `documind_refresh`
-// cookie is HttpOnly and is NEVER read here. No token is stored by JS.
+// CSRF double-submit for /auth POSTs. The backend sets a READABLE CSRF cookie;
+// JavaScript copies it into the X-CSRF-Token header. The refresh cookie is HttpOnly and is
+// NEVER read here. No token is stored by JS.
+//
+// Production uses the secure `__Host-documind_csrf` name; development and the legacy
+// transition use `documind_csrf`. Prefer the prefixed cookie when both exist.
 
 export const CSRF_COOKIE = "documind_csrf";
+export const HOST_CSRF_COOKIE = "__Host-documind_csrf";
+export const CSRF_COOKIE_NAMES = [HOST_CSRF_COOKIE, CSRF_COOKIE];
 export const CSRF_HEADER = "X-CSRF-Token";
 
 export function readCookie(name) {
@@ -16,7 +21,11 @@ export function readCookie(name) {
 }
 
 export function getCsrfToken() {
-  return readCookie(CSRF_COOKIE);
+  for (const name of CSRF_COOKIE_NAMES) {
+    const value = readCookie(name);
+    if (value) return value;
+  }
+  return null;
 }
 
 /**

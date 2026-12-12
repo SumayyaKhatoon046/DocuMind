@@ -20,6 +20,7 @@ google-genai==3.6.1       # Gemini client (embeddings + answers)
 
 # --- Day 2: accounts, PostgreSQL and email ---
 argon2-cffi==25.1.0       # password hashing (Argon2id)
+cryptography==50.0.2      # AES-GCM encryption of TOTP MFA secrets at rest (also in constraints.txt)
 PyJWT==2.15.1             # short-lived signed access tokens
 psycopg[binary]==3.3.9    # PostgreSQL/Neon driver (binary wheels, no system libs needed)
 psycopg-pool==3.3.3       # async connection pool for psycopg 3

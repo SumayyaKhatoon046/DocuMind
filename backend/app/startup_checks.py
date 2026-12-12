@@ -5,6 +5,7 @@ the first visitor would be the one to find out. So in production we check everyt
 front and stop with ONE message that lists every problem. In development we only warn.
 """
 import logging
+import os
 import re
 import tempfile
 from urllib.parse import urlsplit
@@ -12,8 +13,8 @@ from urllib.parse import urlsplit
 from app.config import Settings, is_placeholder_database_url
 from app.migrations import (
     MigrationError,
-    validate_database_url,
     validate_migration_database_url,
+    validate_runtime_database_url,
 )
 from app.rag.embeddings import is_configured
 from app.security.integrity import key_status
@@ -56,7 +57,7 @@ def find_production_problems(settings: Settings) -> list[str]:
         problems.append("DATABASE_URL is missing or still a placeholder (PostgreSQL/Neon is required).")
     else:
         try:
-            validate_database_url(settings.database_url, allow_local=True)
+            validate_runtime_database_url(settings.database_url, is_production=True)
         except MigrationError as exc:
             problems.append(f"DATABASE_URL: {exc}")
 
@@ -83,6 +84,10 @@ def find_production_problems(settings: Settings) -> list[str]:
             problems.append("SMTP_HOST is missing or still a placeholder.")
         if _missing_or_placeholder(settings.smtp_from):
             problems.append("SMTP_FROM is missing or still a placeholder.")
+        if not settings.smtp_use_tls:
+            problems.append(
+                "SMTP_USE_TLS must be true in production. Unencrypted SMTP is not allowed."
+            )
     elif settings.email_provider == "resend":
         if _missing_or_placeholder(settings.resend_api_key):
             problems.append("RESEND_API_KEY is missing or still a placeholder.")
@@ -107,14 +112,21 @@ def find_production_problems(settings: Settings) -> list[str]:
     for origin in origins:
         if "*" in origin:
             problems.append('ALLOWED_ORIGINS must list exact URLs. "*" (everyone) is not allowed in production.')
-        elif not _ORIGIN.fullmatch(origin):
+        elif "@" in origin:
+            # Never echo the entry: userinfo may carry credentials.
             problems.append(
-                f'ALLOWED_ORIGINS entry "{origin}" is not a plain origin like https://your-app.vercel.app '
+                "ALLOWED_ORIGINS entries must not contain credentials; use a plain https:// origin."
+            )
+        elif not _ORIGIN.fullmatch(origin):
+            # Deliberately do not echo the submitted value: it is logged at CRITICAL
+            # and could contain credential-shaped input pasted by mistake.
+            problems.append(
+                "ALLOWED_ORIGINS entry is not a plain origin like https://your-app.vercel.app "
                 "(scheme and host only: no path, no spaces)."
             )
         elif origin.startswith("http://") and not _is_local(origin):
             problems.append(
-                f'ALLOWED_ORIGINS entry "{origin}" uses http://. Use https:// for a deployed frontend.'
+                "ALLOWED_ORIGINS entry uses http://. Use https:// for a deployed frontend."
             )
 
     try:
@@ -126,20 +138,44 @@ def find_production_problems(settings: Settings) -> list[str]:
             "The storage folder cannot be written to. Check STORAGE_DIR (and that your disk is mounted there)."
         )
     if settings.storage_backend == "r2":
+        required = [
+            ("R2_ACCESS_KEY_ID", settings.r2_access_key_id),
+            ("R2_SECRET_ACCESS_KEY", settings.r2_secret_access_key),
+            ("R2_BUCKET", settings.r2_bucket),
+        ]
+        if not settings.r2_endpoint.strip():
+            # Needed only to derive Cloudflare's endpoint; Filebase and other
+            # S3-compatible providers use an explicit endpoint instead.
+            required.insert(0, ("R2_ACCOUNT_ID", settings.r2_account_id))
         missing = [
-            name
-            for name, value in (
-                ("R2_ACCOUNT_ID", settings.r2_account_id),
-                ("R2_ACCESS_KEY_ID", settings.r2_access_key_id),
-                ("R2_SECRET_ACCESS_KEY", settings.r2_secret_access_key),
-                ("R2_BUCKET", settings.r2_bucket),
-            )
-            if _missing_or_placeholder(value)
+            name for name, value in required if _missing_or_placeholder(value)
         ]
         if missing:
             problems.append("R2 storage is selected but missing: " + ", ".join(missing) + ".")
         if settings.r2_endpoint and not settings.r2_endpoint.startswith("https://"):
             problems.append("R2_ENDPOINT must use https://.")
+    worker_values: list[str] = []
+    for name in (
+        "WEB_CONCURRENCY",
+        "GUNICORN_WORKERS",
+        "UVICORN_WORKERS",
+        "GUNICORN_CMD_ARGS",
+    ):
+        raw = os.environ.get(name, "").strip()
+        if not raw:
+            continue
+        counts = re.findall(r"(?:--workers|-w)\s*=?\s*(\d+)", raw)
+        if counts:
+            worker_values.extend(f"{name}={value}" for value in counts)
+        elif raw.isdigit():
+            worker_values.append(f"{name}={raw}")
+    if any(int(item.split("=", 1)[1]) > 1 for item in worker_values):
+        problems.append(
+            "Multi-worker configuration detected ("
+            + ", ".join(worker_values)
+            + "). Session gates, the worker registry and rate limiters are process-local; "
+            "this build is supported only with one worker (--workers 1)."
+        )
     return problems
 
 

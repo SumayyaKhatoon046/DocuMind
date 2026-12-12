@@ -3,7 +3,12 @@ import { useNavigate } from "react-router-dom";
 import * as authApi from "../services/auth.js";
 import { clearAccessToken, getAccessToken } from "../services/authToken.js";
 import { setOnAuthFailure, setNavigateToLogin } from "../services/api.js";
+import {
+  clearSilentRefreshSuppression,
+  isSilentRefreshSuppressed,
+} from "../services/logoutState.js";
 import { authReducer, initialAuthState } from "./authReducer.js";
+import { logoutWithRetry } from "./logoutFlow.js";
 
 const AuthContext = createContext(null);
 
@@ -26,6 +31,14 @@ export function AuthProvider({ children }) {
   // exactly one /auth/refresh and that `applySession`/`loading` resolution still runs.
   useEffect(() => {
     let active = true;
+    if (isSilentRefreshSuppressed()) {
+      // A previous logout could not be confirmed by the server. Do not let the still-valid
+      // HttpOnly cookie silently sign the user back in; an explicit login clears this flag.
+      dispatch({ type: "NOT_AUTHENTICATED" });
+      return () => {
+        active = false;
+      };
+    }
     authApi
       .refreshSession()
       .then((data) => {
@@ -44,7 +57,7 @@ export function AuthProvider({ children }) {
   // Let the API layer clear auth + redirect to /login when a session dies (refresh failed).
   useEffect(() => {
     setOnAuthFailure(clearAuth);
-    setNavigateToLogin((to) => navigate(to, { replace: true }));
+    setNavigateToLogin((to, options) => navigate(to, { replace: true, ...options }));
     return () => {
       setOnAuthFailure(null);
       setNavigateToLogin(null);
@@ -54,7 +67,33 @@ export function AuthProvider({ children }) {
   const login = useCallback(
     async (email, password) => {
       const data = await authApi.login(email, password);
+      // MFA accounts: the password alone must not mark the user authenticated.
+      // The caller completes the second factor via completeMfaLogin.
+      if (data?.mfa_required) return data;
       applySession(data);
+      clearSilentRefreshSuppression();
+      return data;
+    },
+    [applySession]
+  );
+
+  const completeMfaLogin = useCallback(
+    async (mfaToken, code) => {
+      const data = await authApi.verifyMfaLogin(mfaToken, code);
+      if (data?.mfa_required) return data;
+      applySession(data);
+      clearSilentRefreshSuppression();
+      return data;
+    },
+    [applySession]
+  );
+
+  const completeMfaRecoveryLogin = useCallback(
+    async (mfaToken, recoveryCode) => {
+      const data = await authApi.verifyMfaRecoveryLogin(mfaToken, recoveryCode);
+      if (data?.mfa_required) return data;
+      applySession(data);
+      clearSilentRefreshSuppression();
       return data;
     },
     [applySession]
@@ -67,11 +106,9 @@ export function AuthProvider({ children }) {
   }, []);
 
   const logout = useCallback(async () => {
-    try {
-      await authApi.logout();
-    } finally {
-      clearAuth();
-    }
+    const result = await logoutWithRetry(() => authApi.logout());
+    clearAuth();
+    return result;
   }, [clearAuth]);
 
   const value = {
@@ -80,8 +117,11 @@ export function AuthProvider({ children }) {
     loading: state.loading,
     isAuthenticated: state.isAuthenticated,
     login,
+    completeMfaLogin,
+    completeMfaRecoveryLogin,
     signup,
     logout,
+    clearAuth,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

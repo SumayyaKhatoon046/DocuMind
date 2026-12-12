@@ -6,7 +6,13 @@
 //   * otherwise a development build keeps the local 10 MB / 5 files;
 //   * otherwise a production build uses the proxy-safe 4 MB / 1 file envelope.
 // The production default matches render.yaml and avoids a 413 from the Vercel -> Render path.
-const ENV = import.meta.env || {};
+// Only directly inspectable Vite variables: no aliased env object that could later be
+// indexed dynamically. The secret-boundary test enforces this shape.
+const ENV = {
+  DEV: import.meta.env?.DEV,
+  VITE_MAX_FILE_MB: import.meta.env?.VITE_MAX_FILE_MB,
+  VITE_MAX_FILES: import.meta.env?.VITE_MAX_FILES,
+};
 
 function positiveNumber(value, fallback) {
   const parsed = Number(value);

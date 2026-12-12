@@ -11,10 +11,13 @@ export default function LogoutButton({ className = "", children = "Log out" }) {
   async function onClick() {
     setBusy(true);
     try {
-      await logout();
+      const result = await logout();
+      navigate("/login", {
+        replace: true,
+        state: result?.ok === false ? { authNotice: result.notice } : undefined,
+      });
     } finally {
       setBusy(false);
-      navigate("/login", { replace: true });
     }
   }
 

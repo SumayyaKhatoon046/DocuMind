@@ -14,6 +14,8 @@ from app.rag import vector_store
 from app.rag.embeddings import EmbeddingError
 from app.schemas import DocumentOut, DocumentStatus
 from app.services import documents as service
+from app.services.deletion import delete_owned_document
+from app.services.locks import get_scope_gate
 from app.services.paths import session_dir
 from tests.helpers import DOCX_MIME, LOREM, PDF_MIME, make_docx, make_pdf, make_zip_bomb_docx
 
@@ -327,6 +329,78 @@ def test_delete_response_uses_canonical_document_id(make_api, new_session):
     assert r.status_code == 200
     assert r.json() == {"deleted": True, "document_id": a}
     assert_error(client.get(f"/documents/{a}", headers=h), 404, "DOCUMENT_NOT_FOUND")
+
+
+def test_delete_timeout_returns_409_and_keeps_the_document(make_api, new_session):
+    client = make_api(DELETE_BARRIER_TIMEOUT_SECONDS="0.05")
+    sid, h = new_session()
+    doc_id = up(client, h, ("a.pdf", PDF, PDF_MIME)).json()["documents"][0]["document_id"]
+    gate = get_scope_gate(sid)
+
+    gate.acquire_activity()
+    try:
+        r = client.delete(f"/documents/{doc_id}", headers=h)
+    finally:
+        gate.release_activity()
+
+    assert_error(r, 409, "DOCUMENT_BUSY")
+    assert gate.waiting_count == 0 and gate.has_writer is False
+    assert client.get(f"/documents/{doc_id}", headers=h).status_code == 200
+
+
+def test_broken_scope_returns_503_on_every_artifact_path(make_api, new_session):
+    client, (sid, h) = make_api(), new_session()
+    doc_id = up(client, h, ("a.pdf", PDF, PDF_MIME)).json()["documents"][0]["document_id"]
+    get_scope_gate(sid).mark_broken()
+
+    assert_error(client.get("/documents", headers=h), 503, "SCOPE_INCONSISTENT")
+    assert_error(client.get(f"/documents/{doc_id}", headers=h), 503, "SCOPE_INCONSISTENT")
+    assert_error(client.delete(f"/documents/{doc_id}", headers=h), 503, "SCOPE_INCONSISTENT")
+
+
+def test_deletion_waits_for_the_extraction_lease(make_api, new_session, monkeypatch):
+    client, (sid, h) = make_api(), new_session()
+    doc_id = up(client, h, ("a.pdf", PDF, PDF_MIME)).json()["documents"][0]["document_id"]
+    record = service.list_documents(sid)[0]
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocking_extract(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return []
+
+    monkeypatch.setattr("app.processing.extraction.extract", blocking_extract)
+    errors: list[BaseException] = []
+
+    def run_extraction() -> None:
+        try:
+            service._extract_and_chunk(sid, record)
+        except BaseException as exc:  # noqa: BLE001 - the test asserts deletion still succeeds
+            errors.append(exc)
+
+    thread = threading.Thread(target=run_extraction)
+    thread.start()
+    assert entered.wait(5)
+
+    repository = client.app.state.document_repository
+    artifacts = client.app.state.artifact_store
+
+    async def scenario():
+        task = asyncio.create_task(
+            delete_owned_document(sid, doc_id, None, repository, artifacts)
+        )
+        await asyncio.sleep(0.1)
+        assert not task.done(), "deletion ran while extraction held the activity lease"
+        release.set()
+        return await asyncio.wait_for(task, 10)
+
+    assert asyncio.run(scenario()) == doc_id
+    thread.join(5)
+    assert not thread.is_alive()
+    assert errors and errors[0].__class__.__name__ == "PipelineError"
+    assert client.get(f"/documents/{doc_id}", headers=h).status_code == 404
 
 
 # ------------------------------------------------------------------ session isolation & errors

@@ -106,7 +106,8 @@ def bootstrap(client, email, password=PASSWORD):
         client.get("/auth/csrf")
     r = auth_post(client, "/auth/signup", email=email, password=password)
     assert r.status_code == 201, r.text
-    verification_token = r.json()["verification_token"]
+    # The token is delivered by email, never by the neutral HTTP response.
+    verification_token = sender(client).verification_tokens[-1][1]
     r = auth_post(client, "/auth/verify-email", token=verification_token)
     assert r.status_code == 200, r.text
     r = auth_post(client, "/auth/login", email=email, password=password)
@@ -150,32 +151,31 @@ def test_every_state_changing_auth_route_requires_csrf(auth_api, path, body):
     assert r.status_code == 403 and r.json()["error"]["code"] == "CSRF_FAILED"
 
 
-def test_signup_hashes_password_and_reports_no_email_provider(make_api):
+def test_signup_creates_an_unverified_account_without_issuing_a_session(make_api):
     client = make_api(JWT_SECRET=JWT_SECRET)  # deliberately no injected email sender
     client.get("/auth/csrf")
     r = auth_post(client, "/auth/signup", email="User@Example.COM", password=PASSWORD)
     assert r.status_code == 201, r.text
     body = r.json()
-    assert body["user"]["email"] == "user@example.com"
-    assert body["user"]["email_verified"] is False
-    assert body["email_sent"] is False
-    assert body["email_delivery_blocked"] == "EMAIL_PROVIDER_NOT_CONFIGURED"
-    assert body["verification_token"]  # development-only, for local testing
-
-    cookie = r.cookies.get("documind_refresh")
-    assert cookie and cookie == client.cookies.get("documind_refresh")
-    assert "httponly" in r.headers.get("set-cookie", "").lower()
+    assert body == {
+        "message": (
+            "If this email can be registered, a verification link will be sent. "
+            "Verify your email before signing in."
+        ),
+        "verification_required": True,
+    }
+    # No authenticated session is handed to an unverified account.
+    assert "access_token" not in body and "session_id" not in body
+    assert r.cookies.get("documind_refresh") is None
+    assert not [h for h in r.headers.get_list("set-cookie") if "documind_refresh=" in h.lower()]
 
     # Secrets are one-way hashes at rest, not the raw values the browser/provider saw.
     repo = client.app.state.auth_repository
     user = asyncio.run(repo.get_user_by_email("user@example.com"))
+    assert user.email_verified_at is None
     assert user.password_hash.startswith("$argon2id$")
     assert user.password_hash != PASSWORD
-    assert cookie not in repo._refresh
-    assert tokens.hash_token(cookie) in repo._refresh
-    raw_verification = body["verification_token"]
-    assert raw_verification not in repo._email_tokens
-    assert tokens.hash_token(raw_verification) in repo._email_tokens
+    assert asyncio.run(repo.list_active_session_ids(user.id)) == []
 
 
 def test_signup_uses_the_injected_provider_without_claiming_delivery_itself(auth_api):
@@ -184,10 +184,11 @@ def test_signup_uses_the_injected_provider_without_claiming_delivery_itself(auth
     client.get("/auth/csrf")
     r = auth_post(client, "/auth/signup", email="mail@example.com", password=PASSWORD)
     assert r.status_code == 201
+    assert r.json()["verification_required"] is True
     assert fake.verification_tokens and fake.verification_tokens[0][0] == "mail@example.com"
 
 
-def test_configured_provider_failure_is_not_reported_as_delivery(auth_api):
+def test_configured_provider_failure_does_not_leak_account_existence(auth_api):
     client = auth_api(
         EMAIL_PROVIDER="resend",
         RESEND_API_KEY="re_test_key_not_real",
@@ -195,11 +196,13 @@ def test_configured_provider_failure_is_not_reported_as_delivery(auth_api):
     )
     client.app.state.email_sender = FailingEmailSender()
     client.get("/auth/csrf")
-    r = auth_post(client, "/auth/signup", email="failed-mail@example.com", password=PASSWORD)
-    assert r.status_code == 201
-    body = r.json()
-    assert body["email_sent"] is False
-    assert body["email_delivery_blocked"] == "EMAIL_DELIVERY_FAILED"
+
+    failed = auth_post(client, "/auth/signup", email="failed-mail@example.com", password=PASSWORD)
+    assert failed.status_code == 201
+    body = failed.json()
+    assert body["verification_required"] is True
+    assert "access_token" not in body and "session_id" not in body
+    assert failed.cookies.get("documind_refresh") is None
 
 
 def test_weak_password_and_bad_email_are_rejected(auth_api):
@@ -211,12 +214,19 @@ def test_weak_password_and_bad_email_are_rejected(auth_api):
     assert r.status_code == 400 and r.json()["error"]["code"] == "INVALID_EMAIL"
 
 
-def test_duplicate_signup_is_rejected(auth_api):
+def test_duplicate_signup_is_neutral_and_does_not_resend(auth_api):
     client = auth_api()
+    fake = sender(client)
     client.get("/auth/csrf")
-    assert auth_post(client, "/auth/signup", email="dup@example.com", password=PASSWORD).status_code == 201
-    r = auth_post(client, "/auth/signup", email="dup@example.com", password=PASSWORD)
-    assert r.status_code == 409 and r.json()["error"]["code"] == "EMAIL_ALREADY_REGISTERED"
+    first = auth_post(client, "/auth/signup", email="dup@example.com", password=PASSWORD)
+    assert first.status_code == 201
+    duplicate = auth_post(client, "/auth/signup", email="dup@example.com", password=PASSWORD)
+    assert duplicate.status_code == 201
+    assert duplicate.json() == first.json()
+    assert duplicate.json()["verification_required"] is True
+    assert "email_already_registered" not in duplicate.text.lower()
+    # Only the original account creation sent an email; the duplicate did nothing.
+    assert len(fake.verification_tokens) == 1
 
 
 # --------------------------------------------------------------------------- verification
@@ -224,7 +234,7 @@ def test_login_requires_verification_and_token_is_single_use(auth_api):
     client = auth_api()
     client.get("/auth/csrf")
     signup = auth_post(client, "/auth/signup", email="verify@example.com", password=PASSWORD)
-    token = signup.json()["verification_token"]
+    token = sender(client).verification_tokens[-1][1]
 
     denied = auth_post(client, "/auth/login", email="verify@example.com", password=PASSWORD)
     assert denied.status_code == 403 and denied.json()["error"]["code"] == "EMAIL_NOT_VERIFIED"
@@ -247,7 +257,7 @@ def test_wrong_password_and_unknown_email_have_the_same_error(auth_api):
 
 
 # --------------------------------------------------------------------------- refresh/session
-def test_refresh_rotates_the_cookie_and_detects_reuse(auth_api):
+def test_refresh_rotates_the_cookie_and_immediate_replay_gets_grace(auth_api):
     client = auth_api()
     session = bootstrap(client, "rotate@example.com")
     old_refresh = client.cookies.get("documind_refresh")
@@ -259,7 +269,26 @@ def test_refresh_rotates_the_cookie_and_detects_reuse(auth_api):
     assert new_refresh and new_refresh != old_refresh
     assert rotated.json()["session_id"] == session["session_id"]
 
-    # Replay the old token: the whole user's session family must be revoked.
+    # Replay inside the 10 s grace: distinct error, NO mass revocation.
+    use_refresh(client, old_refresh)
+    replay = auth_post(client, "/auth/refresh")
+    assert replay.status_code == 401
+    assert replay.json()["error"]["code"] == "REFRESH_TOKEN_ALREADY_ROTATED"
+
+    # The still-unexpired successor keeps working; grace did not revoke the family.
+    use_refresh(client, new_refresh)
+    assert auth_post(client, "/auth/refresh").status_code == 200
+
+
+def test_refresh_reuse_outside_grace_revokes_the_family(auth_api):
+    client = auth_api(REFRESH_ROTATION_GRACE_SECONDS="0")
+    bootstrap(client, "reuse@example.com")
+    old_refresh = client.cookies.get("documind_refresh")
+
+    rotated = auth_post(client, "/auth/refresh")
+    assert rotated.status_code == 200, rotated.text
+    new_refresh = client.cookies.get("documind_refresh")
+
     use_refresh(client, old_refresh)
     reuse = auth_post(client, "/auth/refresh")
     assert reuse.status_code == 401 and reuse.json()["error"]["code"] == "SESSION_REUSE_DETECTED"
@@ -330,6 +359,62 @@ def test_expired_refresh_token_is_rejected(make_api):
     assert exc.value.code == "REFRESH_TOKEN_EXPIRED"
 
 
+def test_unverified_refresh_does_not_rotate_or_revoke_sessions(auth_api):
+    """Defense in depth for any pre-existing unverified session.
+
+    Signup no longer creates a session, so this seeds one directly to keep the repository
+    contract covered: rotation is refused and nothing is revoked or rotated.
+    """
+    client = auth_api()
+    client.get("/auth/csrf")
+    auth_post(client, "/auth/signup", email="pending@example.com", password=PASSWORD)
+    repo = client.app.state.auth_repository
+    user = asyncio.run(repo.get_user_by_email("pending@example.com"))
+    assert user.email_verified_at is None
+
+    now = utcnow()
+    other_session = SessionRecord(
+        id=str(uuid4()),
+        user_id=user.id,
+        created_at=iso(now),
+        expires_at=iso(now + timedelta(days=1)),
+    )
+    other_raw = tokens.new_opaque_token()
+    asyncio.run(repo.create_session(other_session))
+    asyncio.run(
+        repo.create_refresh_token(
+            RefreshRecord(
+                token_hash=tokens.hash_token(other_raw),
+                user_id=user.id,
+                session_id=other_session.id,
+                family_id=tokens.new_uuid(),
+                expires_at=iso(now + timedelta(days=30)),
+                created_at=iso(now),
+            )
+        )
+    )
+
+    for _ in range(3):
+        with pytest.raises(AppError) as exc:
+            asyncio.run(service.refresh(repo, get_settings(), other_raw))
+        assert exc.value.status_code == 403 and exc.value.code == "EMAIL_NOT_VERIFIED"
+
+    # The presented token was never rotated or revoked...
+    assert asyncio.run(repo.get_session(other_session.id)) is not None
+    assert repo._refresh[tokens.hash_token(other_raw)].revoked_at is None
+
+    # After verification the original token still works and refreshes normally.
+    token = sender(client).verification_tokens[-1][1]
+    verified = auth_post(client, "/auth/verify-email", token=token)
+    assert verified.status_code == 200
+    issued = asyncio.run(service.refresh(repo, get_settings(), other_raw))
+    assert issued.session_id == other_session.id
+    assert (
+        asyncio.run(repo.revoke_refresh_token(tokens.hash_token(issued.refresh_token), iso(utcnow())))
+        == other_session.id
+    )
+
+
 def test_refresh_without_cookie_or_csrf_is_rejected(auth_api):
     client = auth_api()
     client.get("/auth/csrf")
@@ -345,6 +430,8 @@ def test_logout_revokes_the_refresh_token(auth_api):
     token = client.cookies.get("documind_refresh")
     r = auth_post(client, "/auth/logout")
     assert r.status_code == 200
+    # Logout clears the CSRF cookie too; obtain a fresh one before the replay request.
+    client.get("/auth/csrf")
     use_refresh(client, token)
     again = auth_post(client, "/auth/refresh")
     # A revoked token presented again is treated as reuse: every session stays revoked.
@@ -430,7 +517,7 @@ def test_auth_endpoints_are_rate_limited_per_email(auth_api):
     client = auth_api(AUTH_EMAIL_RATE_LIMIT_PER_MINUTE=2)
     client.get("/auth/csrf")
     assert auth_post(client, "/auth/signup", email="limited@example.com", password=PASSWORD).status_code == 201
-    assert auth_post(client, "/auth/signup", email="limited@example.com", password=PASSWORD).status_code == 409
+    assert auth_post(client, "/auth/signup", email="limited@example.com", password=PASSWORD).status_code == 201
     r = auth_post(client, "/auth/signup", email="limited@example.com", password=PASSWORD)
     assert r.status_code == 429 and r.json()["error"]["code"] == "RATE_LIMITED"
 
@@ -625,7 +712,7 @@ def test_authenticated_user_cannot_use_another_users_session(auth_api):
     assert r.status_code == 403 and r.json()["error"]["code"] == "SESSION_OWNERSHIP_MISMATCH"
 
 
-def test_production_signup_hides_verification_token_and_uses_secure_cookies(auth_api):
+def test_production_signup_is_neutral_and_sets_no_auth_cookies(auth_api):
     client = auth_api(
         APP_ENV="production",
         DATABASE_URL="postgresql://user:pass@localhost:5432/documind?sslmode=disable",
@@ -652,12 +739,13 @@ def test_production_signup_hides_verification_token_and_uses_secure_cookies(auth
 
     r = auth_post(client, "/auth/signup", email="secure@example.com", password=PASSWORD)
     assert r.status_code == 201, r.text
-    assert r.json()["verification_token"] is None
-    refresh_cookie_headers = [h for h in r.headers.get_list("set-cookie") if "documind_refresh=" in h.lower()]
-    assert refresh_cookie_headers, r.headers.get_list("set-cookie")
-    refresh_cookie = refresh_cookie_headers[0].lower()
-    assert "httponly" in refresh_cookie and "secure" in refresh_cookie
-    assert "samesite=lax" in refresh_cookie and "path=/auth" in refresh_cookie
+    body = r.json()
+    assert body["verification_required"] is True
+    assert "verification_token" not in body
+    assert "access_token" not in body and "session_id" not in body
+    # No refresh or CSRF auth cookie is issued by signup itself.
+    assert not [h for h in r.headers.get_list("set-cookie") if "documind_refresh=" in h.lower()]
+    assert not [h for h in r.headers.get_list("set-cookie") if "documind_csrf=" in h.lower()]
 
 
 def test_refresh_cookie_path_follows_the_api_rewrite_setting(auth_api):
@@ -665,8 +753,13 @@ def test_refresh_cookie_path_follows_the_api_rewrite_setting(auth_api):
     client = auth_api(REFRESH_COOKIE_PATH="/api/auth")
     client.get("/auth/csrf")
 
-    r = auth_post(client, "/auth/signup", email="rewrite@example.com", password=PASSWORD)
-    assert r.status_code == 201, r.text
+    signup = auth_post(client, "/auth/signup", email="rewrite@example.com", password=PASSWORD)
+    assert signup.status_code == 201, signup.text
+    token = sender(client).verification_tokens[-1][1]
+    assert auth_post(client, "/auth/verify-email", token=token).status_code == 200
+
+    r = auth_post(client, "/auth/login", email="rewrite@example.com", password=PASSWORD)
+    assert r.status_code == 200, r.text
     issued = [h for h in r.headers.get_list("set-cookie") if "documind_refresh=" in h.lower()]
     assert issued, r.headers.get_list("set-cookie")
     assert "path=/api/auth" in issued[0].lower()

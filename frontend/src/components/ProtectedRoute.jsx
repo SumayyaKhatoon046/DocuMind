@@ -12,7 +12,7 @@ export default function ProtectedRoute({ children }) {
 
   if (decision.kind === "loading") {
     return (
-      <main className="mx-auto max-w-3xl px-5 py-14" aria-busy="true">
+      <main id="main-content" tabIndex={-1} className="mx-auto max-w-3xl px-5 py-14" aria-busy="true">
         <p role="status">Loading…</p>
       </main>
     );

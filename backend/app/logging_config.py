@@ -66,6 +66,12 @@ class JsonFormatter(logging.Formatter):
         }
         if record.exc_info:
             entry["exception"] = scrub(self.formatException(record.exc_info))
+        # Structured security audit fields (app.security.audit) become top-level JSON
+        # fields in production so they can be filtered without parsing the message.
+        for field in ("security_event", "audit_outcome", "document_id"):
+            value = getattr(record, field, None)
+            if value:
+                entry[field] = value
         return json.dumps(entry, ensure_ascii=False)
 
 

@@ -1,6 +1,7 @@
 import { RefreshCw } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext.jsx";
+import AccountPanel from "../components/AccountPanel.jsx";
 import ChatPanel from "../components/ChatPanel.jsx";
 import DocumentList from "../components/DocumentList.jsx";
 import Logo from "../components/Logo.jsx";
@@ -41,7 +42,7 @@ export default function ChatPage() {
   const integrity = data ? INTEGRITY_TEXT[data.index_integrity] ?? INTEGRITY_TEXT.key_invalid : null;
 
   return (
-    <main className="chat-dark">
+    <main id="main-content" tabIndex={-1} className="chat-dark">
       <div className="mx-auto w-full max-w-[1400px] px-4 py-6 sm:px-6 sm:py-9 lg:px-10 lg:py-12">
         <header className="flex flex-col gap-5 rounded-2xl border border-home-border/70 bg-surface/70 px-5 py-5 backdrop-blur sm:px-7 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex items-center gap-4">
@@ -172,6 +173,8 @@ export default function ChatPage() {
             <StatusRow tone="ok" label="Your session ID" value={sessionId} />
           </div>
         </section>
+
+        <AccountPanel />
       </div>
     </main>
   );

@@ -5,7 +5,7 @@ import Logo from "../Logo.jsx";
 // card, a gold icon badge, and an optional footer link row.
 export default function AuthCard({ icon: Icon, title, subtitle, children, footer, wide = false }) {
   return (
-    <main className="auth-dark">
+    <main id="main-content" tabIndex={-1} className="auth-dark">
       <div className="mx-auto flex min-h-screen w-full max-w-6xl flex-col items-center justify-center px-4 py-10 sm:px-6 sm:py-14">
         <Link to="/" aria-label="DocuMind home" className="rounded-lg transition-opacity hover:opacity-80">
           <Logo variant="home" />

@@ -1,17 +1,24 @@
-# Render Blueprint for DocuMind (free-tier target). Do not deploy without explicit approval.
-# Free plan + STORAGE_BACKEND=local means the server disk is TEMPORARY: uploads, document
-# lists, chunks and search indexes are lost on restart, redeploy or when the instance spins
-# down after idle. Accounts and sessions live in PostgreSQL/Neon and survive.
-# The app logs a startup warning describing this behaviour.
+# Render Blueprint for DocuMind. Do not deploy without explicit approval.
+# Production artifact storage is Filebase (S3-compatible, via the `r2` backend);
+# Cloudflare R2 is the supported alternative. The Render disk is only a disposable
+# cache (STORAGE_DIR). Accounts and sessions live in PostgreSQL/Neon.
+# Database migrations are deliberately NOT part of the build or start command: they are a
+# separate, operator-approved step (see DEPLOYMENT.md).
 services:
   - type: web
     name: documind-api
     runtime: python
     plan: free
     rootDir: backend
-    buildCommand: pip install -r requirements.txt -c constraints.txt && python scripts/migrate.py --apply
-    startCommand: gunicorn app.main:app -k uvicorn.workers.UvicornWorker --bind 0.0.0.0:$PORT --workers 1 --timeout 120
+    buildCommand: pip install -r requirements.txt -c constraints.txt
+    # Graceful shutdown: Gunicorn must outlast the app's worker drain
+    # (WORKER_SHUTDOWN_TIMEOUT_SECONDS, default 30) with a safety margin.
+    # --keep-alive 2 is Gunicorn's default, pinned explicitly for auditability.
+    startCommand: gunicorn app.main:app -k uvicorn.workers.UvicornWorker --bind 0.0.0.0:$PORT --workers 1 --timeout 120 --graceful-timeout 45 --keep-alive 2
     healthCheckPath: /ready
+    # Render's SIGTERM-to-SIGKILL window (default 30, max 300). Must exceed the
+    # Gunicorn graceful timeout (45 s), which must exceed the app drain (30 s).
+    maxShutdownDelaySeconds: 60
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.11
@@ -19,11 +26,32 @@ services:
         value: production
       - key: LOG_LEVEL
         value: INFO
-      # Free tier: no R2 and no persistent disk. /tmp is writable but disposable.
+      # Filebase object storage is authoritative (STORAGE_BACKEND=r2); the Render disk
+      # is only a writable cache. Cloudflare R2 is the alternative if R2_ENDPOINT is
+      # emptied and R2_ACCOUNT_ID is set.
       - key: STORAGE_BACKEND
-        value: local
+        value: r2
       - key: STORAGE_DIR
         value: /tmp/documind
+      # Bound on draining tracked workers; keep below the Gunicorn graceful timeout.
+      - key: WORKER_SHUTDOWN_TIMEOUT_SECONDS
+        value: 30
+      # Object-storage credentials are configured in the dashboard. No credential is
+      # stored in this file. R2_ACCOUNT_ID is only needed for Cloudflare R2 when no
+      # explicit endpoint is set; it is unused with the Filebase endpoint below.
+      - key: R2_ACCOUNT_ID
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: R2_BUCKET
+        sync: false
+      # Filebase S3-compatible endpoint and SigV4 region (public, not credentials).
+      - key: R2_ENDPOINT
+        value: https://s3.filebase.io
+      - key: R2_REGION
+        value: auto
       # The Vercel rewrite exposes the API under /api, so the browser calls
       # /api/auth/refresh and the refresh cookie must be scoped to that same path.
       - key: REFRESH_COOKIE_PATH
@@ -37,6 +65,24 @@ services:
       # Shared ceiling across all auth requests. Per-session and per-email limits still apply.
       - key: AUTH_GLOBAL_RATE_LIMIT_PER_MINUTE
         value: 300
+      # Progressive per-account login backoff (Batch 1 Task 12).
+      - key: LOGIN_BACKOFF_THRESHOLD
+        value: 3
+      - key: LOGIN_BACKOFF_BASE_SECONDS
+        value: 1
+      - key: LOGIN_BACKOFF_MAX_SECONDS
+        value: 30
+      # Breached-password check (Task 13): production-on explicit; fails closed with
+      # 503 if the HIBP range service is unreachable. Only the SHA-1 prefix is sent.
+      - key: BREACHED_PASSWORD_CHECK_ENABLED
+        value: true
+      - key: BREACHED_PASSWORD_TIMEOUT_SECONDS
+        value: 3
+      # Post-password MFA challenge lifetime in minutes (Task 14). MFA enrolment also
+      # needs migration 003_mfa.sql applied by an operator before first use, and MFA
+      # recovery codes need 004_mfa_recovery_codes.sql applied (sequence 001-004).
+      - key: MFA_CHALLENGE_TTL_MINUTES
+        value: 5
       # Render sets FORWARDED_ALLOW_IPS=* for Python services, which makes Uvicorn trust
       # the leftmost X-Forwarded-For entry. Restrict trust to loopback instead. If Render's
       # proxy does not connect from 127.0.0.1, Uvicorn simply ignores forwarded headers:
@@ -44,6 +90,19 @@ services:
       # expose the real client IP. The app never reads X-Forwarded-For directly.
       - key: FORWARDED_ALLOW_IPS
         value: 127.0.0.1
+      # Pool budget: 2 pools x 5 max connections x 1 Gunicorn worker x 1 instance
+      # = 10 runtime connections, plus 1 direct connection during an approved
+      # migration run. Verify the Neon connection limit before increasing these.
+      - key: DATABASE_POOL_MIN_SIZE
+        value: 1
+      - key: DATABASE_POOL_MAX_SIZE
+        value: 5
+      - key: DATABASE_CONNECT_TIMEOUT_SECONDS
+        value: 10
+      - key: DATABASE_MIGRATION_STATEMENT_TIMEOUT_SECONDS
+        value: 300
+      - key: DATABASE_ADVISORY_LOCK_TIMEOUT_SECONDS
+        value: 60
       # Set these in the Render dashboard. Never commit real values.
       - key: DATABASE_URL
         sync: false

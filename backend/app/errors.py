@@ -17,11 +17,16 @@ def error_body(code: str, message: str) -> dict[str, dict[str, str]]:
 class AppError(Exception):
     """Domain/API error carrying an HTTP status code, machine code, and safe message."""
 
-    def __init__(self, status_code: int, code: str, message: str) -> None:
+    def __init__(
+        self, status_code: int, code: str, message: str, *, reason: str | None = None
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
+        # Optional stable, non-sensitive reason enum for internal audit events.
+        # Never rendered to clients (error_body above is unchanged).
+        self.reason = reason
 
 
 def _http_code_and_message(exc: StarletteHTTPException) -> tuple[str, str]:

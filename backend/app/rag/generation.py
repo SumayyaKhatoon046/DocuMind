@@ -23,6 +23,12 @@ import time
 from app.config import get_settings
 from app.errors import AppError
 from app.rag.embeddings import is_configured
+from app.rag.guardrails import (
+    EXCERPT_END_MARKER,
+    EXCERPT_START_MARKER,
+    QUESTION_END_MARKER,
+    QUESTION_START_MARKER,
+)
 
 logger = logging.getLogger("documind")
 
@@ -48,7 +54,7 @@ _RETRYABLE_STATUS = (429, 500, 502, 503, 504)
 def build_messages(question: str, chunks: list[dict]) -> str:
     """Return the user message. `chunks` are dicts with: filename, page (int|None), text."""
     token = secrets.token_hex(8)  # new for every request
-    parts = [f"<<<DOCUMENT_EXCERPTS token={token}>>>"]
+    parts = [f"<<<{EXCERPT_START_MARKER} token={token}>>>"]
     for number, chunk in enumerate(chunks, start=1):
         header = f"[Excerpt {number}] file: {chunk['filename']}"
         if chunk.get("page") is not None:
@@ -56,11 +62,11 @@ def build_messages(question: str, chunks: list[dict]) -> str:
         elif chunk.get("section"):
             header += f" | section: {chunk['section']}"
         parts.append(f"{header}\n{chunk['text']}")
-    parts.append(f"<<<END_DOCUMENT_EXCERPTS token={token}>>>")
+    parts.append(f"<<<{EXCERPT_END_MARKER} token={token}>>>")
     parts.append("")
-    parts.append(f"<<<QUESTION token={token}>>>")
+    parts.append(f"<<<{QUESTION_START_MARKER} token={token}>>>")
     parts.append(question)
-    parts.append(f"<<<END_QUESTION token={token}>>>")
+    parts.append(f"<<<{QUESTION_END_MARKER} token={token}>>>")
     parts.append("")
     parts.append(
         "Answer the question using only the document excerpts above. If they do not contain "

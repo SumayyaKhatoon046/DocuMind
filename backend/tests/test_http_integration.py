@@ -23,7 +23,6 @@ PDF = make_pdf([LOREM])
 DOCX = make_docx(["Gamma handbook: the office opens at nine in the morning. " * 3])
 FALLBACK_ANSWER = "I couldn't find this information in your uploaded documents."
 GOOD_KEY = "k" * 48
-QA_DIR = Path(__file__).resolve().parents[2] / "qa_logs"
 
 
 class FakeGemini:
@@ -110,7 +109,6 @@ def _wait_until(predicate, timeout=30.0, interval=0.1):
 
 
 def test_live_http_upload_and_chat_with_mocked_gemini(tmp_path):
-    QA_DIR.mkdir(parents=True, exist_ok=True)
     fake = FakeGemini()
     port = _free_port()
     base = f"http://127.0.0.1:{port}"
@@ -138,7 +136,9 @@ def test_live_http_upload_and_chat_with_mocked_gemini(tmp_path):
     env["http_proxy"] = env["https_proxy"] = "http://127.0.0.1:9"
     env["NO_PROXY"] = env["no_proxy"] = "127.0.0.1,localhost"
 
-    log_path = QA_DIR / "http_integration_uvicorn.log"
+    # Logs go to the per-test tmp dir: this test must not write into the repo tree
+    # (which made parallel/CI runs dirty and could collide between workers).
+    log_path = tmp_path / "http_integration_uvicorn.log"
     try:
         with log_path.open("w", encoding="utf-8") as server_log:
             proc = subprocess.Popen(

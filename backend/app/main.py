@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 
 from app.api import auth, chat, documents, health
+from app.auth.backoff import LoginBackoff
 from app.auth.email import build_email_sender
 from app.auth.repository import build_repository
 from app.auth.tokens import CSRF_HEADER
@@ -17,6 +18,7 @@ from app.security.cache_control import NoStoreMiddleware
 from app.security.rate_limit import RateLimiter
 from app.security.headers import SecurityHeadersMiddleware
 from app.services.document_repo import build_document_repository
+from app.services.workers import get_worker_registry
 from app.startup_checks import run_startup_checks
 
 logger = logging.getLogger("documind")
@@ -28,6 +30,8 @@ async def lifespan(app: FastAPI):
     # important is missing or still a placeholder (see app/startup_checks.py).
     settings = get_settings()
     run_startup_checks(settings)
+    workers = get_worker_registry()
+    workers.start()
     repository = build_repository(settings)
     document_repository = build_document_repository(settings)
     app.state.auth_repository = repository
@@ -36,8 +40,19 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
-        await repository.close()
-        await document_repository.close()
+        # Stop accepting new tracked work, then wait for the real threads/jobs to finish.
+        # A timed-out drain leaves the registry non-accepting and its records intact.
+        workers.begin_shutdown()
+        try:
+            drained = await workers.drain(settings.worker_shutdown_timeout_seconds)
+        finally:
+            await repository.close()
+            await document_repository.close()
+        if not drained:
+            raise RuntimeError(
+                "Tracked workers did not drain during shutdown; "
+                "see WORKER_DRAIN_TIMEOUT in the logs."
+            )
 
 
 def create_app() -> FastAPI:
@@ -71,6 +86,11 @@ def create_app() -> FastAPI:
         60,
         message="Too many authentication requests. Please wait a minute and try again.",
     )
+    app.state.auth_peer_ip_limiter = RateLimiter(
+        settings.auth_peer_ip_rate_limit_per_minute,
+        60,
+        message="Too many authentication requests from this network. Please wait a minute and try again.",
+    )
     app.state.auth_email_limiter = RateLimiter(
         settings.auth_email_rate_limit_per_minute,
         60,
@@ -82,6 +102,18 @@ def create_app() -> FastAPI:
         settings.auth_global_rate_limit_per_minute,
         60,
         message="DocuMind is receiving too many sign-in attempts. Please try again in a minute.",
+    )
+    # Per-user ceiling on second-factor attempts within a challenge window.
+    app.state.mfa_attempt_limiter = RateLimiter(
+        settings.mfa_attempt_limit_per_minute,
+        60,
+        message="Too many two-factor attempts. Please wait a minute and try again.",
+    )
+    # Task 12: progressive per-account login backoff on top of the fixed-window limits.
+    app.state.login_backoff = LoginBackoff(
+        threshold=settings.login_backoff_threshold,
+        base_seconds=settings.login_backoff_base_seconds,
+        max_seconds=settings.login_backoff_max_seconds,
     )
     # Middleware order: the one added LAST is outermost. CORS must wrap the size limiter so
     # that even a 413 response carries the CORS headers the browser needs to read it.
@@ -103,6 +135,7 @@ def create_app() -> FastAPI:
         BodySizeLimitMiddleware,
         max_body_bytes=settings.max_request_body_bytes,
         path_limits={"/chat": settings.max_chat_body_bytes, **auth_path_limits},
+        prefix_limits={"/auth/": 16_384},
     )
     if settings.is_production:
         app.add_middleware(SecurityHeadersMiddleware)

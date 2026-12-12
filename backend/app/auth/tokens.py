@@ -20,8 +20,18 @@ import jwt
 from app.config import Settings
 from app.errors import AppError
 
+# Legacy/unprefixed names (development, and the pre-migration production names). These are
+# kept as exported constants so existing callers and tests keep working.
 REFRESH_COOKIE = "documind_refresh"
 CSRF_COOKIE = "documind_csrf"
+# Secure production names. ``__Secure-`` is used for the refresh cookie because its required
+# Path=/ would conflict with the approved narrow refresh-cookie Path. ``__Host-`` is only
+# valid with Path=/ and no Domain, which is exactly what the CSRF cookie needs.
+SECURE_REFRESH_COOKIE = "__Secure-documind_refresh"
+HOST_CSRF_COOKIE = "__Host-documind_csrf"
+# Preference order for reading during the transition: new name first, legacy second.
+REFRESH_COOKIE_NAMES = (SECURE_REFRESH_COOKIE, REFRESH_COOKIE)
+CSRF_COOKIE_NAMES = (HOST_CSRF_COOKIE, CSRF_COOKIE)
 CSRF_HEADER = "X-CSRF-Token"
 JWT_ISSUER = "documind"
 JWT_AUDIENCE = "documind-api"
@@ -103,7 +113,72 @@ def decode_access_token(token: str, settings: Settings) -> AccessClaims | None:
         return None
 
 
+def make_mfa_challenge_token(user_id: str, settings: Settings) -> str:
+    """Short-lived token handed out after a correct password when MFA is enabled.
+
+    Its only accepted use is POST /auth/mfa/verify-login; it is NOT an access token
+    (``typ`` differs and no session exists yet), so it cannot call any other route.
+    """
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": user_id,
+        "typ": "mfa-login",
+        "iss": JWT_ISSUER,
+        "aud": JWT_AUDIENCE,
+        "iat": now,
+        "nbf": now,
+        "exp": now + timedelta(minutes=settings.mfa_challenge_ttl_minutes),
+        "jti": secrets.token_urlsafe(16),
+    }
+    return jwt.encode(payload, _signing_key(settings), algorithm="HS256")
+
+
+def decode_mfa_challenge_token(token: str, settings: Settings) -> str | None:
+    """Return the user_id for a valid, unexpired MFA challenge token, else None."""
+    try:
+        payload = jwt.decode(
+            token,
+            _signing_key(settings),
+            algorithms=["HS256"],
+            issuer=JWT_ISSUER,
+            audience=JWT_AUDIENCE,
+            options={"require": ["sub", "typ", "exp", "iat"]},
+        )
+        if payload.get("typ") != "mfa-login":
+            return None
+        user_id = payload["sub"]
+        if str(uuid.UUID(user_id)) != user_id:
+            return None
+        return user_id
+    except AppError:
+        raise  # missing server secret is a 503 configuration problem, not a bad token
+    except (jwt.PyJWTError, ValueError, TypeError, KeyError):
+        return None
+
+
 def csrf_matches(cookie_value: str | None, header_value: str | None) -> bool:
     if not cookie_value or not header_value:
         return False
     return hmac.compare_digest(cookie_value, header_value)
+
+
+def refresh_cookie_name(settings: Settings) -> str:
+    """Name to SET: the secure prefixed name in production, legacy name in development."""
+    return SECURE_REFRESH_COOKIE if settings.is_production else REFRESH_COOKIE
+
+
+def csrf_cookie_name(settings: Settings) -> str:
+    return HOST_CSRF_COOKIE if settings.is_production else CSRF_COOKIE
+
+
+def read_preferred_cookie(cookies, names: tuple[str, ...]) -> str | None:
+    """Return the first non-empty cookie among ``names`` (new prefixed name first).
+
+    Reading both names is the safe legacy transition. A request never makes us accept an
+    unrelated cookie: only the exact names passed in are considered.
+    """
+    for name in names:
+        value = cookies.get(name)
+        if value:
+            return value
+    return None

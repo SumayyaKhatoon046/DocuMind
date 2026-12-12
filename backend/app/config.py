@@ -106,11 +106,39 @@ class Settings(BaseSettings):
     # A document stuck in uploaded/processing longer than this is shown as failed
     # (the server was probably restarted while it was working).
     processing_timeout_minutes: int = 15
+    # Bound concurrent background document-processing jobs per process to protect RAM.
+    max_concurrent_processing_jobs: int = 2
+    # Readiness probes are public and Render polls them. Cache the database/schema result
+    # briefly so repeated probes cannot amplify load. 0 disables the cache.
+    ready_cache_seconds: float = 5.0
+
+    # Longest a DELETE waits for an in-flight chat, upload, or artifact read before the
+    # API returns 409 DOCUMENT_BUSY. Keep this below the 120 s Gunicorn worker timeout.
+    delete_barrier_timeout_seconds: float = 75.0
+    # Longest a post-delete DB confirmation waits for a row lock before the scope is
+    # marked BROKEN. Must stay below DELETE_BARRIER_TIMEOUT_SECONDS.
+    delete_db_confirm_timeout_seconds: float = 10.0
+    # Bound on shutdown draining of tracked executor-thread workers and background jobs.
+    # Keep below the 120 s Gunicorn worker timeout.
+    worker_shutdown_timeout_seconds: float = 30.0
 
     # --- Day 2: accounts, database and sessions ---
     # PostgreSQL/Neon connection string. Required in production; when it is empty in
     # development the API uses a PROCESS-LOCAL repository that disappears on restart.
     database_url: str = ""
+    # Explicit connection deadline passed to libpq for every new connection.
+    database_connect_timeout_seconds: int = 10
+    # Bounded pool acquisition: retries apply ONLY to idempotent pool initialisation.
+    database_pool_timeout_seconds: float = 10.0
+    database_connect_max_attempts: int = 3
+    # Each repository (auth and documents) owns one pool. Defaults stay small for the
+    # free deployment; raise them only against a verified Neon connection limit.
+    database_pool_min_size: int = 1
+    database_pool_max_size: int = 5
+    # Migration statements run inside a transaction with a local statement_timeout.
+    database_migration_statement_timeout_seconds: float = 300.0
+    # Advisory-lock acquisition uses a bounded try-lock loop, never an unbounded wait.
+    database_advisory_lock_timeout_seconds: float = 60.0
     # DIRECT (non-pooled) Neon URL. Required in production: migrations use only this URL
     # and never fall back to the pooled DATABASE_URL. Local development may omit it and
     # use a localhost DATABASE_URL instead.
@@ -119,6 +147,11 @@ class Settings(BaseSettings):
     jwt_secret: str = ""
     access_token_ttl_minutes: int = 15
     refresh_token_ttl_days: int = 30
+    # Hard cap measured from session creation; sliding refresh cannot exceed it.
+    session_absolute_ttl_days: int = 90
+    # A refresh token rotated within this window gets a distinct error instead of
+    # triggering mass revocation. The session is NOT restored.
+    refresh_rotation_grace_seconds: float = 10.0
     # Browser path for the refresh cookie. The default matches the API served at /auth.
     # Behind a same-origin proxy that prefixes /api (the Vercel rewrite), set this to
     # /api/auth so the browser actually sends the cookie back on refresh and logout.
@@ -130,11 +163,33 @@ class Settings(BaseSettings):
     # used as the bucket, and the direct peer IP is only a fallback. Forwarded headers are
     # never read here (see app/auth/deps.py and DEPLOYMENT.md).
     auth_ip_rate_limit_per_minute: int = 30
+    # Secondary per-peer-IP ceiling so rotating X-Session-ID from one IP cannot bypass
+    # throttling or exhaust the shared global auth bucket.
+    auth_peer_ip_rate_limit_per_minute: int = 120
     auth_email_rate_limit_per_minute: int = 10
     # One shared ceiling for every auth request. It bounds abuse when a client rotates its
     # session ID. Keep it comfortably above normal refresh/login traffic; 300/min supports
     # roughly 4,500 sessions refreshing every 15 minutes with headroom for login bursts.
     auth_global_rate_limit_per_minute: int = 300
+    # Progressive per-account login backoff (Batch 1 Task 12): after this many consecutive
+    # failed logins for one normalized email, further attempts are refused with 429 until an
+    # exponentially growing cooldown (base * 2^(failures-threshold), capped) has elapsed.
+    # The counter is in-memory and per process, like the rate limiters above.
+    login_backoff_threshold: int = 3
+    login_backoff_base_seconds: float = 1.0
+    login_backoff_max_seconds: float = 30.0
+    # Breached-password check (Task 13, HIBP k-anonymity range API). None means
+    # "on in production, off otherwise" so local tests never contact an external service;
+    # set true/false explicitly to override. When on, a failure to reach the service
+    # fails closed (503) rather than accepting the password unchecked.
+    breached_password_check_enabled: bool | None = None
+    breached_password_timeout_seconds: float = 3.0
+    # Short-lived signed token handed out after a correct password when the account has
+    # TOTP MFA enabled; it only authorizes POST /auth/mfa/verify-login (Task 14).
+    mfa_challenge_ttl_minutes: int = 5
+    # Per-user ceiling on second-factor attempts (TOTP or recovery code) inside one
+    # challenge window, on top of the auth rate limiters and login backoff.
+    mfa_attempt_limit_per_minute: int = 10
 
     # Email delivery. No provider is configured by default: signup still works locally, but
     # the response says plainly that no verification email was sent. Production startup
@@ -167,6 +222,12 @@ class Settings(BaseSettings):
     r2_endpoint: str = ""  # e.g. https://<account-id>.r2.cloudflarestorage.com
     r2_region: str = "auto"
     r2_request_timeout_seconds: float = 15.0
+    # Optional object-store availability probe (GET /ready/storage). Disabled by
+    # default: enabling it makes one bounded GET of a fixed non-existent key per
+    # cache window. It never writes, lists, or enumerates objects.
+    storage_healthcheck_enabled: bool = False
+    storage_probe_timeout_seconds: float = 3.0
+    storage_probe_cache_seconds: float = 60.0
 
     @field_validator("app_env", mode="before")
     @classmethod
@@ -217,18 +278,74 @@ class Settings(BaseSettings):
             raise ValueError("The rate limits (per minute) must be at least 1.")
         if self.access_token_ttl_minutes < 1 or self.refresh_token_ttl_days < 1:
             raise ValueError("Access-token and refresh-token lifetimes must be at least 1.")
+        if self.session_absolute_ttl_days < 1:
+            raise ValueError("SESSION_ABSOLUTE_TTL_DAYS must be at least 1.")
+        if self.refresh_rotation_grace_seconds < 0:
+            raise ValueError("REFRESH_ROTATION_GRACE_SECONDS must be >= 0.")
         if self.email_token_ttl_hours < 1 or self.password_reset_ttl_minutes < 1:
             raise ValueError("Email-token and password-reset lifetimes must be at least 1.")
         if (
             self.auth_ip_rate_limit_per_minute < 1
+            or self.auth_peer_ip_rate_limit_per_minute < 1
             or self.auth_email_rate_limit_per_minute < 1
             or self.auth_global_rate_limit_per_minute < 1
         ):
             raise ValueError("The auth rate limits (per minute) must be at least 1.")
+        if self.max_concurrent_processing_jobs < 1:
+            raise ValueError("MAX_CONCURRENT_PROCESSING_JOBS must be at least 1.")
+        if self.login_backoff_threshold < 1:
+            raise ValueError("LOGIN_BACKOFF_THRESHOLD must be at least 1.")
+        if self.login_backoff_base_seconds <= 0 or self.login_backoff_max_seconds <= 0:
+            raise ValueError("The login backoff durations must be greater than 0 seconds.")
+        if self.login_backoff_max_seconds < self.login_backoff_base_seconds:
+            raise ValueError(
+                "LOGIN_BACKOFF_MAX_SECONDS must be greater than or equal to LOGIN_BACKOFF_BASE_SECONDS."
+            )
+        if self.breached_password_timeout_seconds <= 0:
+            raise ValueError("BREACHED_PASSWORD_TIMEOUT_SECONDS must be greater than 0 seconds.")
+        if self.mfa_challenge_ttl_minutes < 1:
+            raise ValueError("MFA_CHALLENGE_TTL_MINUTES must be at least 1.")
+        if self.mfa_attempt_limit_per_minute < 1:
+            raise ValueError("MFA_ATTEMPT_LIMIT_PER_MINUTE must be at least 1.")
         if not 1 <= self.smtp_port <= 65535:
             raise ValueError("SMTP_PORT must be a valid TCP port.")
         if self.r2_request_timeout_seconds <= 0:
             raise ValueError("R2_REQUEST_TIMEOUT_SECONDS must be greater than 0.")
+        if self.delete_barrier_timeout_seconds <= 0:
+            raise ValueError("DELETE_BARRIER_TIMEOUT_SECONDS must be greater than 0.")
+        if self.delete_db_confirm_timeout_seconds <= 0:
+            raise ValueError("DELETE_DB_CONFIRM_TIMEOUT_SECONDS must be greater than 0.")
+        if self.worker_shutdown_timeout_seconds <= 0:
+            raise ValueError("WORKER_SHUTDOWN_TIMEOUT_SECONDS must be greater than 0.")
+        if self.ready_cache_seconds < 0:
+            raise ValueError("READY_CACHE_SECONDS must be >= 0.")
+        if not 0 < self.storage_probe_timeout_seconds <= 15:
+            raise ValueError("STORAGE_PROBE_TIMEOUT_SECONDS must be in (0, 15].")
+        if self.storage_probe_cache_seconds < 0:
+            raise ValueError("STORAGE_PROBE_CACHE_SECONDS must be >= 0.")
+        if self.storage_healthcheck_enabled and self.storage_probe_cache_seconds < 10:
+            raise ValueError(
+                "STORAGE_PROBE_CACHE_SECONDS must be at least 10 when the storage "
+                "healthcheck is enabled (probe amplification guard)."
+            )
+        if self.database_pool_timeout_seconds <= 0:
+            raise ValueError("DATABASE_POOL_TIMEOUT_SECONDS must be greater than 0.")
+        if self.database_connect_max_attempts < 1:
+            raise ValueError("DATABASE_CONNECT_MAX_ATTEMPTS must be at least 1.")
+        if not 1 <= self.database_connect_timeout_seconds <= 300:
+            raise ValueError("DATABASE_CONNECT_TIMEOUT_SECONDS must be between 1 and 300.")
+        if self.database_pool_min_size < 1:
+            raise ValueError("DATABASE_POOL_MIN_SIZE must be at least 1.")
+        if self.database_pool_max_size < self.database_pool_min_size:
+            raise ValueError(
+                "DATABASE_POOL_MAX_SIZE must be greater than or equal to DATABASE_POOL_MIN_SIZE."
+            )
+        if self.database_pool_max_size > 100:
+            raise ValueError("DATABASE_POOL_MAX_SIZE must be at most 100.")
+        if self.database_migration_statement_timeout_seconds <= 0:
+            raise ValueError("DATABASE_MIGRATION_STATEMENT_TIMEOUT_SECONDS must be greater than 0.")
+        if self.database_advisory_lock_timeout_seconds <= 0:
+            raise ValueError("DATABASE_ADVISORY_LOCK_TIMEOUT_SECONDS must be greater than 0.")
         if self.is_production and (
             self.email_provider == "console" or self.dev_print_email_tokens
         ):

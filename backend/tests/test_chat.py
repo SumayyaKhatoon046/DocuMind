@@ -266,7 +266,8 @@ def test_tampered_index_is_refused(api, new_session, fake_query, fake_llm):
     path = chunks_path(sid)
     path.write_bytes(path.read_bytes().replace(b"Alpha", b"Evil!"))
     r = ask(api, h)
-    assert_error(r, 500, "INDEX_INTEGRITY_FAILED")
+    # An untrustworthy required index fails closed with the safe, non-sensitive 503.
+    assert_error(r, 503, "SEARCH_UNAVAILABLE")
     assert fake_llm.messages == [] and "Evil" not in r.text
 
 
@@ -274,7 +275,7 @@ def test_missing_signature_is_refused(api, new_session, fake_query, fake_llm):
     sid, h = new_session()
     upload(api, h, ("a.pdf", PDF, PDF_MIME))
     (chunks_path(sid).parent / "index.faiss.sig").unlink()
-    assert_error(ask(api, h), 500, "INDEX_INTEGRITY_FAILED")
+    assert_error(ask(api, h), 503, "SEARCH_UNAVAILABLE")
 
 
 def test_missing_gemini_key(make_api, new_session, fake_llm):

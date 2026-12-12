@@ -1,0 +1,134 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend tests (Python 3.11)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      # Hermetic test settings: no real database, email provider, object store or
+      # breached-password service is ever contacted. conftest.py additionally refuses
+      # to open backend/.env.
+      APP_ENV: development
+      DATABASE_URL: ""
+      DATABASE_URL_DIRECT: ""
+      EMAIL_PROVIDER: ""
+      BREACHED_PASSWORD_CHECK_ENABLED: "false"
+      INDEX_SIGNING_KEY: "ci-test-signing-key-not-a-production-secret-0123456789"
+      STORAGE_DIR: ${{ runner.temp }}/documind-ci-storage
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11.11"
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+            backend/constraints.txt
+
+      - name: Install pinned dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Audit Python dependencies for known vulnerabilities
+        run: |
+          python -m pip install --quiet pip-audit
+          pip-audit -r requirements.txt
+
+      - name: Run backend test suite
+        run: python -m pytest -q -rs
+
+  frontend:
+    name: Frontend tests and build (Node)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies (exact lockfile)
+        run: npm ci
+
+      - name: Audit Node dependencies for known vulnerabilities
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Run frontend unit tests
+        run: npm test
+
+      - name: Build frontend
+        run: npm run build
+
+  e2e:
+    name: Playwright end-to-end tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: frontend
+    needs: [backend, frontend]
+    env:
+      # The spec spawns its own hermetic backend (in-memory auth store, local temp
+      # storage, fake Gemini) and points external traffic at a dead proxy.
+      BREACHED_PASSWORD_CHECK_ENABLED: "false"
+      DOCUMIND_E2E_PYTHON: python
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11.11 (backend used by the spec)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11.11"
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+            backend/constraints.txt
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -c constraints.txt
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies (exact lockfile)
+        run: npm ci
+
+      - name: Install Playwright browser
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright tests
+        run: npm run test:e2e

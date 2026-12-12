@@ -39,7 +39,7 @@ def prod_env(monkeypatch, tmp_path):
         "STORAGE_DIR": str(tmp_path),
         "EMBEDDING_DIMENSIONS": "8",
         # Day 2: fake values are enough for startup checks; no connection is made here.
-        "DATABASE_URL": "postgresql://user:pass@localhost:5432/documind?sslmode=disable",
+        "DATABASE_URL": "postgresql://user:pass@ep-example-pooler.example.com:5432/documind?sslmode=require",
         # Required for migrations: direct (non-pooler) Neon endpoint.
         "DATABASE_URL_DIRECT": "postgresql://user:pass@direct.example.com:5432/documind?sslmode=require",
         "JWT_SECRET": "j" * 48,
@@ -158,6 +158,26 @@ def test_production_requires_credentials_for_the_chosen_email_provider(prod_env)
     assert any("SMTP_FROM" in p for p in problems), problems
 
 
+def test_production_rejects_smtp_without_starttls(prod_env):
+    prod_env.setenv("EMAIL_PROVIDER", "smtp")
+    prod_env.setenv("SMTP_HOST", "smtp.example.com")
+    prod_env.setenv("SMTP_FROM", "DocuMind <noreply@example.com>")
+    prod_env.setenv("SMTP_USE_TLS", "false")
+    problems = find_production_problems(fresh_settings())
+    assert any("SMTP_USE_TLS" in p for p in problems), problems
+    with pytest.raises(RuntimeError, match="SMTP_USE_TLS"):
+        run_startup_checks(fresh_settings())
+
+
+def test_multi_worker_configuration_fails_production_startup(prod_env):
+    prod_env.setenv("WEB_CONCURRENCY", "2")
+    problems = find_production_problems(fresh_settings())
+    assert any("Multi-worker" in p for p in problems), problems
+    with pytest.raises(RuntimeError, match="Multi-worker"):
+        run_startup_checks(fresh_settings())
+
+
+
 def test_production_requires_allowed_origins_to_be_set_explicitly(prod_env):
     prod_env.delenv("ALLOWED_ORIGINS")  # the built-in default is the local dev URL
     assert any("ALLOWED_ORIGINS is not set" in p for p in find_production_problems(fresh_settings()))
@@ -213,6 +233,43 @@ def test_server_starts_in_production_with_good_config(prod_env):
     with TestClient(create_app()) as client:
         r = client.get("/health")
     assert r.status_code == 200 and r.json()["index_integrity"] == "configured"
+
+
+def test_lifespan_drain_timeout_closes_pools_and_still_raises(prod_env, monkeypatch):
+    """Task 11: when tracked workers do not drain within the bound, lifespan
+    still closes both repository pools (finally path) and only then raises --
+    shutdown failure is reported, never silently swallowed, and connections
+    are not leaked on the timeout path either."""
+    import app.main as main_module
+    from app.main import create_app
+
+    closed: list[int] = []
+
+    class FakeRepo:
+        async def close(self):
+            closed.append(1)
+
+    class FakeRegistry:
+        def start(self):
+            pass
+
+        def begin_shutdown(self):
+            pass
+
+        async def drain(self, timeout):
+            return False
+
+    monkeypatch.setattr(main_module, "get_worker_registry", lambda: FakeRegistry())
+    monkeypatch.setattr(main_module, "build_repository", lambda settings: FakeRepo())
+    monkeypatch.setattr(
+        main_module, "build_document_repository", lambda settings: FakeRepo()
+    )
+    monkeypatch.setattr(main_module, "build_email_sender", lambda settings: object())
+
+    with pytest.raises(RuntimeError, match="did not drain"):
+        with TestClient(create_app()) as client:
+            assert client.get("/health").status_code == 200
+    assert closed == [1, 1]
 
 
 def test_production_allows_local_storage_backend(prod_env):
@@ -518,3 +575,84 @@ def test_env_example_contains_only_placeholders_for_secrets():
     assert re.search(r"^INDEX_SIGNING_KEY=REPLACE_", text, re.M)
     assert re.search(r"^GOOGLE_API_KEY=REPLACE_", text, re.M)
     assert not re.search(r"AIza[0-9A-Za-z_\-]{20,}", text)
+
+
+def test_env_example_has_no_duplicate_definitions():
+    """Batch 4 G2 (Task 9): each variable may be actively defined at most once
+    in backend/.env.example (a duplicate would silently shadow the first)."""
+    seen: dict[str, int] = {}
+    for number, line in enumerate(ENV_EXAMPLE.read_text().splitlines(), 1):
+        m = re.match(r"^([A-Z][A-Z0-9_]*)=", line)
+        if m:
+            seen.setdefault(m.group(1), []).append(number)
+    duplicates = {name: lines for name, lines in seen.items() if len(lines) > 1}
+    assert not duplicates, f"duplicate .env.example definitions: {duplicates}"
+
+
+def test_env_example_nonsecret_values_match_settings_defaults():
+    """Batch 4 G2 (Task 9): every active non-secret, non-placeholder value in
+    backend/.env.example must equal the Settings default it documents, so the
+    template cannot drift from the code's actual defaults."""
+    secret_names = {
+        "INDEX_SIGNING_KEY", "JWT_SECRET", "GOOGLE_API_KEY", "GEMINI_API_KEY",
+        "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "SMTP_PASSWORD",
+        "RESEND_API_KEY", "DATABASE_URL", "DATABASE_URL_DIRECT",
+    }
+    defaults = Settings(_env_file=None)
+    mismatches = []
+    for line in ENV_EXAMPLE.read_text().splitlines():
+        m = re.match(r"^([A-Z][A-Z0-9_]*)=(.*)$", line)
+        if not m:
+            continue
+        name, raw = m.group(1), m.group(2).strip()
+        if name in secret_names or raw.startswith("REPLACE_") or "USER:PASSWORD" in raw:
+            continue
+        field = name.lower()
+        if field not in Settings.model_fields:
+            continue
+        default = getattr(defaults, field)
+        if isinstance(default, bool):
+            parsed = raw.lower() == "true"
+        elif isinstance(default, float):
+            parsed = float(raw)
+        elif isinstance(default, int):
+            parsed = int(raw)
+        else:
+            parsed = raw
+        if parsed != default:
+            mismatches.append(name)
+    assert not mismatches, f".env.example values differ from Settings defaults: {mismatches}"
+
+
+# --------------------------------------------------------------------------- Batch 4 G2: sentinel safety
+def test_production_problems_never_echo_credential_sentinels(prod_env):
+    """Tasks 6/8: startup problems must be actionable without ever echoing
+    credential-shaped input values back into logs/messages."""
+    prod_env.setenv("JWT_SECRET", "SENTINEL-SHORT")
+    prod_env.setenv("DATABASE_URL", "postgresql://user:SENTINELPASS@[bad/db?sslmode=require")
+    prod_env.setenv("EMAIL_PROVIDER", "smtp")
+    prod_env.setenv("SMTP_PASSWORD", "SENTINEL-SMTP-PASS")
+    problems = find_production_problems(fresh_settings())
+    joined = "\n".join(problems)
+    assert problems, "sentinel-laden config must still fail closed"
+    for sentinel in ("SENTINEL-SHORT", "SENTINELPASS", "SENTINEL-SMTP-PASS"):
+        assert sentinel not in joined
+
+
+def test_production_rejects_credentialed_and_echoes_no_origin(prod_env):
+    """Tasks 6/8: an origin carrying userinfo is rejected (it can never be a
+    legitimate CORS origin), and malformed-origin problems never echo the
+    submitted value."""
+    prod_env.setenv(
+        "ALLOWED_ORIGINS", f"https://user:SENTINELPASS@example.com,{GOOD_ORIGIN}"
+    )
+    problems = find_production_problems(fresh_settings())
+    assert any("credentials" in p for p in problems), problems
+    assert "SENTINELPASS" not in "\n".join(problems)
+
+    prod_env.setenv(
+        "ALLOWED_ORIGINS", f"https://SENTINELVALUE.example/path,{GOOD_ORIGIN}"
+    )
+    problems = find_production_problems(fresh_settings())
+    assert any("plain origin" in p for p in problems), problems
+    assert "SENTINELVALUE" not in "\n".join(problems)

@@ -88,10 +88,13 @@ def check_auth_rate_limits(
     constant key would put every user in one tiny bucket.
     """
     client_limiter = getattr(request.app.state, "auth_client_limiter", None)
+    peer_ip_limiter = getattr(request.app.state, "auth_peer_ip_limiter", None)
     email_limiter = getattr(request.app.state, "auth_email_limiter", None)
     global_limiter = getattr(request.app.state, "auth_global_limiter", None)
     if client_limiter is not None:
         client_limiter.check(client_key(request))
+    if peer_ip_limiter is not None:
+        peer_ip_limiter.check(f"ip:{client_ip(request)}")
     if email_limit and email_limiter is not None and email_key:
         email_limiter.check(email_key)
     if global_limiter is not None:
@@ -99,7 +102,9 @@ def check_auth_rate_limits(
 
 
 def require_csrf(request: Request) -> None:
-    cookie = request.cookies.get(tokens.CSRF_COOKIE)
+    # Prefer the secure prefixed cookie, but accept the legacy unprefixed name so an
+    # in-flight tab keeps working during the transition. Only these two names count.
+    cookie = tokens.read_preferred_cookie(request.cookies, tokens.CSRF_COOKIE_NAMES)
     header = request.headers.get(CSRF_HEADER)
     if not tokens.csrf_matches(cookie, header):
         raise AppError(403, "CSRF_FAILED", "The request is missing a valid CSRF token.")

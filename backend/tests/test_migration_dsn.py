@@ -13,11 +13,13 @@ import pytest
 
 from app.auth.repository import PostgresAuthRepository
 from app.config import Settings
+from app.errors import AppError
 from app.migrations import (
     MigrationError,
     is_pooled_database_url,
     resolve_migration_dsn,
     validate_migration_database_url,
+    validate_runtime_database_url,
 )
 from app.services.document_repo import PostgresDocumentRepository
 from app.startup_checks import find_production_problems, run_startup_checks
@@ -72,6 +74,97 @@ def test_valid_direct_url_passes_without_opening_a_connection():
     assert resolve_migration_dsn(_settings()) == DIRECT
 
 
+def test_production_runtime_accepts_pooled_url():
+    validate_runtime_database_url(POOLED, is_production=True)
+
+
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        DIRECT,
+        "postgresql://user:pass@db.example.com:5432/documind?sslmode=require",
+    ],
+)
+def test_production_runtime_rejects_nonpooled_remote_urls(dsn):
+    with pytest.raises(MigrationError, match="pooled Neon runtime"):
+        validate_runtime_database_url(dsn, is_production=True)
+
+
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        LOCAL,
+        "postgresql://user:pass@localhost:5432/documind?sslmode=require",
+        "postgresql://user:pass@127.0.0.1:5432/documind?sslmode=require",
+        "postgresql://user:pass@127.0.0.2:5432/documind?sslmode=require",
+        "postgresql://user:pass@[::1]:5432/documind?sslmode=require",
+    ],
+)
+def test_production_runtime_rejects_localhost_and_loopback_urls(dsn):
+    with pytest.raises(MigrationError, match="loopback") as excinfo:
+        validate_runtime_database_url(dsn, is_production=True)
+    assert "user:pass" not in str(excinfo.value)
+
+
+@pytest.mark.parametrize("is_production", [True, False])
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        "",
+        "   ",
+        "REPLACE_WITH_CONNECTION_STRING",
+        "postgresql://USER:PASSWORD@HOST:5432/DATABASE?sslmode=require",
+    ],
+)
+def test_runtime_url_rejects_placeholders(dsn, is_production):
+    with pytest.raises(MigrationError, match="placeholder"):
+        validate_runtime_database_url(dsn, is_production=is_production)
+
+
+def test_production_runtime_rejects_pooled_url_without_tls():
+    with pytest.raises(MigrationError, match="sslmode=require"):
+        validate_runtime_database_url(
+            POOLED.replace("?sslmode=require", ""), is_production=True
+        )
+
+
+def test_development_runtime_preserves_local_and_remote_configurations():
+    validate_runtime_database_url(LOCAL, is_production=False)
+    validate_runtime_database_url(
+        "postgresql://user:pass@127.0.0.1:5432/documind?sslmode=disable",
+        is_production=False,
+    )
+    validate_runtime_database_url(DIRECT, is_production=False)
+    validate_runtime_database_url(POOLED, is_production=False)
+
+
+def test_production_startup_reports_nonpooled_runtime_url_without_leaking_it():
+    problems = find_production_problems(_settings(database_url=DIRECT))
+    assert any(
+        "DATABASE_URL" in problem and "pooled Neon runtime" in problem
+        for problem in problems
+    )
+    assert not any("user:pass" in problem for problem in problems)
+
+
+def test_production_startup_reports_loopback_runtime_url():
+    problems = find_production_problems(_settings(database_url=LOCAL))
+    assert any("loopback" in problem.lower() for problem in problems)
+
+
+def test_repository_builders_reject_nonpooled_production_runtime_url():
+    from app.auth.repository import build_repository
+    from app.services.document_repo import build_document_repository
+
+    with pytest.raises(AppError) as auth_exc:
+        build_repository(_settings(database_url=DIRECT))
+    assert auth_exc.value.code == "DATABASE_NOT_CONFIGURED"
+
+    with pytest.raises(AppError) as document_exc:
+        build_document_repository(_settings(database_url=DIRECT))
+    assert document_exc.value.code == "DATABASE_NOT_CONFIGURED"
+
+
 def test_production_never_falls_back_to_the_pooled_url():
     with pytest.raises(MigrationError, match="DATABASE_URL_DIRECT is required"):
         resolve_migration_dsn(_settings(database_url_direct=""))
@@ -105,6 +198,25 @@ def test_repository_builders_do_not_fall_back_to_the_pooled_url():
         build_repository(_settings(database_url_direct=""))
     with pytest.raises(MigrationError, match="DATABASE_URL_DIRECT is required"):
         build_document_repository(_settings(database_url_direct=""))
+
+
+def test_production_builders_fail_closed_without_a_runtime_url():
+    """Batch 3 G2 (Task 10): with no runtime URL (or only the placeholder from
+    .env.example) production builders raise instead of silently constructing
+    an in-memory repository."""
+    from app.auth.repository import build_repository
+    from app.services.document_repo import build_document_repository
+
+    for dsn in ("", "postgresql://USER:PASSWORD@HOST:5432/DATABASE?sslmode=require"):
+        with pytest.raises(AppError) as auth_exc:
+            build_repository(_settings(database_url=dsn))
+        assert auth_exc.value.code == "DATABASE_NOT_CONFIGURED"
+        assert "USER:PASSWORD" not in str(auth_exc.value)
+
+        with pytest.raises(AppError) as document_exc:
+            build_document_repository(_settings(database_url=dsn))
+        assert document_exc.value.code == "DATABASE_NOT_CONFIGURED"
+        assert "USER:PASSWORD" not in str(document_exc.value)
 
 
 def test_migration_script_has_no_pooled_fallback():

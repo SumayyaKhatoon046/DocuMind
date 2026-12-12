@@ -8,6 +8,10 @@ __pycache__/
 *.pyc
 .pytest_cache/
 
+# local databases (production data lives in PostgreSQL, never in a file)
+*.db
+*.sqlite3
+
 # node
 node_modules/
 dist/

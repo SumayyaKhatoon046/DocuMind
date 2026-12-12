@@ -24,3 +24,7 @@ export const errorPanelClass =
 
 export const successPanelClass =
   "rounded-lg border border-[#3E6B57] bg-[#123A2F] px-3.5 py-2.5 text-sm leading-relaxed text-[#A9E3C8]";
+
+// Informational notice (for example a session that ended elsewhere).
+export const noticePanelClass =
+  "rounded-lg border border-gold/30 bg-gold/10 px-3.5 py-2.5 text-sm leading-relaxed text-gold";

@@ -1,5 +1,103 @@
 # Changelog
 
+## Deletion, worker lifecycle and auth hardening (Batches 1–5)
+
+Local hardening batches on `part1-frontend-auth`, built on the Task 1 deletion barrier and the
+Group A durable artifact snapshot. Migrations `003_mfa.sql` and `004_mfa_recovery_codes.sql`
+are part of this working tree (sequence 001–004) and must be applied to a live database only
+in order through the separate approved migration procedure; no live migration is implied.
+
+### Batch 1: DB cancellation safety, confirmation protocol and artifact preflight
+- The database DELETE now runs in a shielded task. Request cancellation cannot cancel it, and
+  an ambiguous outcome is resolved with a bounded `SELECT ... FOR UPDATE` confirmation
+  (`DELETE_DB_CONFIRM_TIMEOUT_SECONDS`, `lock_timeout`/`statement_timeout`).
+- Artifacts are never restored after the first DB deletion attempt, because the DELETE may
+  already have committed. An unresolvable outcome marks the scope BROKEN (`503
+  SCOPE_INCONSISTENT`) before the deletion barrier is released.
+- `DocumentRepository.confirm_row()` added to the in-memory and PostgreSQL repositories. The
+  owner predicate uses `user_id IS NULL` for a NULL owner, never `= NULL`.
+- Non-mutating `validate_deletion_target()` preflight checks the authoritative signed
+  registry, document entry, `file_type`, expected object key and the chunks/index pair before
+  the local cache is reconciled. A missing upload is treated as repairable.
+
+### Batch 2: Registry and vector post-deletion verification
+- Strict `inspect_registry_document()` distinguishes a missing registry file (fail closed)
+  from a missing document entry, and verifies the signed registry. `verify_document_absent()`
+  rejects a still-present entry without changing `_load_registry()` behavior.
+- `assert_document_absent()` verifies no metadata chunk references the deleted document,
+  `index.ntotal == len(meta.chunks)`, and (when known) that removed vector IDs left the FAISS
+  ID map.
+- Deletion runs both checks before the DB attempt (compensation still possible) and after the
+  DB outcome (never restored). A failure marks the scope BROKEN and returns 503 instead of
+  reporting success.
+
+### Batch 3: Worker lifecycle tracking, C2 cancellation safety and shutdown drain
+- `WorkerRegistry`/`WorkerHandle` track executor-thread workers and background jobs per event
+  loop with session/document metadata. The real `concurrent.futures` completion signal is
+  retained, and a record is removed only after the thread has genuinely finished. All
+  previously untracked `asyncio.to_thread` call sites are tracked.
+- Cancelling the awaiting coroutine no longer lets compensation race a still-running artifact
+  worker. The deletion waits for real completion (repeated-cancellation safe, using
+  `Task.uncancel()`) before compensating or releasing its barrier. A running thread is never
+  claimed stopped.
+- Bounded shutdown draining (`WORKER_SHUTDOWN_TIMEOUT_SECONDS`): stop accepting new tracked
+  work, wait for active workers, and on timeout keep the records, stay non-accepting, log the
+  active workers and report the failure instead of marking unfinished work complete.
+- Documents skipped at shutdown keep their status; the existing stale-processing expiry
+  marks them failed after a restart.
+
+### Batch 4: BROKEN-scope hardening, deletion regression matrix and documentation
+- A thread that already holds an activity lease can no longer acquire another lease once the
+  scope is BROKEN, while it can always release the existing one. A BROKEN scope never
+  silently returns to normal operation in the same process.
+- Upload rollback under BROKEN skips registry/R2 mutation but still removes the local
+  temporary upload files, without masking the original exception.
+- Added deletion fault-injection coverage for cancel-then-worker-error, cancel-then-
+  compensation-failure, repeated DB cancellation, post-DB verification failure on the
+  `delete returned None` path, shutdown draining with a blocked deletion worker, and a
+  recorder proving no restore happens after the first DB attempt.
+- Documented deletion ordering, compensation, worker draining, BROKEN behavior and the
+  single-worker assumption in `DEPLOYMENT.md`, with README limitations updated.
+
+### Batch 5: Authentication hardening
+- An unverified user's refresh attempt no longer rotates or revokes the presented token.
+  `RotationResult` gained an `unverified` status handled by both repositories, and repeated
+  attempts stay `403 EMAIL_NOT_VERIFIED` instead of triggering false reuse detection and
+  revoking unrelated sessions.
+- Added JWT regressions for wrong algorithm, wrong `typ`, wrong issuer/audience,
+  non-canonical `sub`/`sid`, and a validly signed token whose session belongs to another user.
+- Added authorization regressions for authenticated cross-user document list/get/status/
+  delete/chat, access-token rejection after logout, and the `/auth/me` vanished-user case
+  (now `401 SESSION_EXPIRED` instead of a 500).
+
+### Batch 5 (Groups 3C–3E): MFA recovery, storage probe, retention reports, audit and deployment configuration
+- **MFA recovery codes** (`004_mfa_recovery_codes.sql`): enrolment confirmation generates
+  10 single-use recovery codes (shown once; only HMAC hashes stored). Recovery login
+  (`POST /auth/mfa/recovery-login`) after a correct password consumes one code, deletes the
+  remaining codes, disables MFA, revokes other sessions and requires re-enrolment;
+  regeneration requires password plus a current TOTP code.
+- **Storage probe disabled by default**: `GET /ready/storage` only probes when
+  `STORAGE_HEALTHCHECK_ENABLED=true` (default `false`); when enabled it makes one bounded,
+  cached GET of a fixed non-existent key and never writes, lists, or enumerates objects.
+- **Report-only retention and orphan tools**: `backend/scripts/purge_expired_auth.py` and
+  `backend/scripts/reconcile_orphans.py` only report counts/candidates from operator-supplied
+  exports; they connect nowhere and delete nothing. Their 30-day windows are owner-selected proposed values
+  (selected proposal; report-only — no purge authorized).
+- **Structured security-audit additions**: `SECURITY_AUDIT` log lines cover login, MFA
+  (including recovery login/regeneration), password, session-revocation, account-deletion
+  and document-purge events with ids/outcome codes only — never emails, passwords, tokens
+  or document content.
+- **Filebase S3-compatible configuration**: production object storage is Filebase via the
+  `r2` backend (`STORAGE_BACKEND=r2`, `R2_ENDPOINT=https://s3.filebase.io`, `R2_REGION=auto`
+  in `render.yaml`; Cloudflare R2 remains an alternative), private bucket, rendered disk as
+  cache only. Live Filebase path-style/SigV4/bucket-privacy behaviour is **not verified**.
+- **Vercel configuration replacement**: `frontend/vercel.mjs` is deleted and replaced by
+  `frontend/vercel.ts` (the single supported programmatic entry point) plus
+  `frontend/vercel.config.mjs` (logic module: `/api/*` rewrite from `RENDER_BACKEND_URL`,
+  headers, pinned commands). The Deployment-readiness entry below describing `vercel.mjs`
+  is superseded by this replacement. No live Render/Vercel, Neon, Filebase, Gemini or
+  Resend verification is implied by these entries.
+
 ## Deployment-readiness pass (Render + Vercel)
 No application behaviour changed; this pass closes deployment gaps that would have produced a
 broken first deploy. Additive and fail-safe only.

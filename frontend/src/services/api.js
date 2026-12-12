@@ -1,4 +1,5 @@
 import axios from "axios";
+import { authNoticeFor } from "../auth/authNotices.js";
 import { getSessionId, setSessionId } from "../utils/session.js";
 import { clearAccessToken, getAccessToken, setAccessToken } from "./authToken.js";
 import { CSRF_HEADER, ensureCsrf, getCsrfToken } from "./csrf.js";
@@ -80,10 +81,10 @@ export function setNavigateToLogin(fn) {
   navigateToLogin = typeof fn === "function" ? fn : null;
 }
 
-function goToLogin() {
+function goToLogin(notice) {
   try {
     if (navigateToLogin) {
-      navigateToLogin(LOGIN_PATH);
+      navigateToLogin(LOGIN_PATH, notice ? { state: { authNotice: notice } } : undefined);
       return;
     }
     if (typeof window !== "undefined" && window.location && typeof window.location.assign === "function") {
@@ -94,15 +95,15 @@ function goToLogin() {
   }
 }
 
-/** Clear in-memory auth + notify + redirect to /login. */
-export function handleAuthFailure() {
+/** Clear in-memory auth + notify + redirect to /login with an explained reason. */
+export function handleAuthFailure(notice) {
   clearAccessToken();
   try {
     onAuthFailure?.();
   } catch {
     /* a misbehaving listener must not break error propagation */
   }
-  goToLogin();
+  goToLogin(notice);
 }
 
 /**
@@ -151,8 +152,8 @@ api.interceptors.response.use(
       return (async () => {
         try {
           await refreshAccessToken();
-        } catch {
-          handleAuthFailure();
+        } catch (refreshError) {
+          handleAuthFailure(authNoticeFor(refreshError));
           return Promise.reject(error);
         }
         config._retriedAfterRefresh = true; // guard against infinite loops
@@ -162,7 +163,7 @@ api.interceptors.response.use(
     }
 
     // Retry-after-refresh still unauthorized -> auth is dead.
-    if (shouldClearAuthOnUnauthorized(error)) handleAuthFailure();
+    if (shouldClearAuthOnUnauthorized(error)) handleAuthFailure(authNoticeFor(error));
     return Promise.reject(error);
   }
 );

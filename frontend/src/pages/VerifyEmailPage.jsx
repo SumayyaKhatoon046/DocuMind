@@ -1,8 +1,9 @@
 import { LoaderCircle, Mail } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Link, useLocation, useSearchParams } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { checkVerifyToken } from "../auth/formFlows.js";
 import { serverErrorMessage } from "../auth/formFlows.js";
+import { useUrlToken } from "../auth/useUrlToken.js";
 import AuthCard from "../components/auth/AuthCard.jsx";
 import {
   errorPanelClass,
@@ -15,12 +16,13 @@ import {
 } from "../components/auth/authStyles.js";
 import { resendVerification, verifyEmail } from "../services/auth.js";
 
-// POST /auth/verify-email with the token from the URL query (?token=...).
+// POST /auth/verify-email with the token from the URL fragment (#token=...), or the legacy
+// query parameter (?token=...) during the transition. The token is stripped from the
+// address bar before the request resolves.
 // Backend supports POST /auth/resend-verification (by email); offered here.
 export default function VerifyEmailPage() {
-  const [searchParams] = useSearchParams();
+  const token = useUrlToken();
   const location = useLocation();
-  const token = searchParams.get("token") || "";
   const initialEmail = location.state?.email || "";
 
   const [status, setStatus] = useState("idle"); // idle | verifying | success | error | invalid

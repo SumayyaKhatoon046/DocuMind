@@ -141,12 +141,20 @@ class AuthResponse(BaseModel):
     user: AuthUserOut
     session_id: str
     access_token: str
+    # True only after a recovery-code sign-in, which disables MFA: the client
+    # must prompt the user to re-enrol two-factor authentication.
+    mfa_reenrollment_required: bool = False
 
 
-class SignupResponse(AuthResponse):
-    email_sent: bool
-    email_delivery_blocked: str | None = None
-    verification_token: str | None = None
+class SignupResponse(BaseModel):
+    """Neutral verification-required response.
+
+    It intentionally carries no user, token or session data: an existing address, a new
+    address and a failed delivery all produce this same body.
+    """
+
+    message: str
+    verification_required: bool = True
 
 
 class MessageResponse(BaseModel):
@@ -157,4 +165,71 @@ class MeResponse(BaseModel):
     user: AuthUserOut
     session_id: str
     active_sessions: int
+
+
+class SessionOut(BaseModel):
+    id: str
+    created_at: str
+    expires_at: str
+    current: bool
+
+
+class SessionListResponse(BaseModel):
+    sessions: list[SessionOut]
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: object = None
+    new_password: object = None
+
+
+class DeleteAccountRequest(BaseModel):
+    password: object = None
+
+
+# --------------------------------------------------------------------------- Batch 1: MFA (Task 14)
+class MfaLoginResponse(BaseModel):
+    """Returned by /auth/login instead of AuthResponse when TOTP MFA is enabled."""
+
+    user: AuthUserOut
+    mfa_required: bool = True
+    mfa_token: str
+
+
+class MfaCodeRequest(BaseModel):
+    code: object = None
+
+
+class MfaVerifyLoginRequest(MfaCodeRequest):
+    mfa_token: object = None
+
+
+class MfaDisableRequest(MfaCodeRequest):
+    password: object = None
+
+
+class MfaEnrollResponse(BaseModel):
+    secret: str
+    otpauth_uri: str
+
+
+class MfaConfirmResponse(BaseModel):
+    """Returned once when codes are minted. Plaintext codes exist only here."""
+
+    message: str
+    recovery_codes: list[str]
+
+
+class MfaRecoveryLoginRequest(BaseModel):
+    mfa_token: object = None
+    recovery_code: object = None
+
+
+class MfaRecoveryRegenerateRequest(MfaCodeRequest):
+    password: object = None
+
+
+class MfaStatusResponse(BaseModel):
+    enabled: bool
+    recovery_codes_remaining: int = 0
 

@@ -159,6 +159,57 @@ def remove_document(session_id: str, document_id: str) -> int:
         return len(doomed)
 
 
+def assert_document_absent(
+    session_id: str,
+    document_id: str,
+    removed_vector_ids: set[int] | None = None,
+) -> None:
+    """Verify a deleted document leaves no chunks or vectors in the signed store.
+
+    Checks three independent invariants: no metadata chunk references the document,
+    ``index.ntotal`` equals the metadata chunk count, and (when the pre-delete IDs are
+    known) none of them survive in the FAISS ID map. Raises AppError on any failure.
+    """
+    with session_lock(session_id):
+        store = load_store(session_id)
+        if store is None:
+            return
+        if any(chunk.document_id == document_id for chunk in store.meta.chunks):
+            raise AppError(
+                503,
+                "SCOPE_INCONSISTENT",
+                "The saved index still references the deleted document.",
+            )
+        if store.index.ntotal != len(store.meta.chunks):
+            raise AppError(
+                500,
+                "INDEX_INTEGRITY_FAILED",
+                "The saved index and metadata do not match.",
+            )
+        if removed_vector_ids:
+            id_map = getattr(store.index, "id_map", None)
+            if id_map is None:
+                raise AppError(
+                    500,
+                    "INDEX_INTEGRITY_FAILED",
+                    "The saved index does not expose its vector IDs.",
+                )
+            if hasattr(id_map, "at") and hasattr(id_map, "size"):
+                # FAISS exposes the ID map as a SWIG Int64Vector (not iterable).
+                present = {int(id_map.at(index)) for index in range(id_map.size())}
+            else:
+                present = {
+                    int(value) for value in np.asarray(id_map, dtype=np.int64).tolist()
+                }
+            stale = present & {int(value) for value in removed_vector_ids}
+            if stale:
+                raise AppError(
+                    503,
+                    "SCOPE_INCONSISTENT",
+                    "The saved index still contains vectors for the deleted document.",
+                )
+
+
 def list_chunks(session_id: str, document_id: str | None = None) -> list[StoredChunk]:
     """Read back saved chunks (used by tests and later phases)."""
     store = load_store(session_id)

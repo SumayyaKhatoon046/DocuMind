@@ -6,8 +6,9 @@ token itself is only returned to the API response in development, for local test
 """
 import logging
 import smtplib
+import ssl
 from email.message import EmailMessage
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit, urlunsplit
 
 import httpx
 
@@ -17,8 +18,17 @@ logger = logging.getLogger("documind")
 
 
 def _link(base_url: str, token: str) -> str:
-    separator = "&" if "?" in base_url else "?"
-    return f"{base_url}{separator}{urlencode({'token': token})}"
+    """Build an emailed link with the token in the URL fragment.
+
+    The fragment is not sent to the server, dropped from the Referer header, and omitted
+    from most analytics/logging, so the opaque token stays out of URLs that leave the
+    browser. Any pre-existing fragment is replaced; a normal query string is preserved but
+    never receives the token.
+    """
+    parts = urlsplit(base_url)
+    return urlunsplit(
+        (parts.scheme, parts.netloc, parts.path, parts.query, urlencode({"token": token}))
+    )
 
 
 class EmailSender:
@@ -78,7 +88,10 @@ class SmtpEmailSender(EmailSender):
         try:
             with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=10) as client:
                 if settings.smtp_use_tls:
-                    client.starttls()
+                    # starttls(context=None) would use ssl._create_unverified_context(),
+                    # which does not check the certificate or hostname. Use the system
+                    # trust store and verify both.
+                    client.starttls(context=ssl.create_default_context())
                 if settings.smtp_username:
                     client.login(settings.smtp_username, settings.smtp_password)
                 client.send_message(message)

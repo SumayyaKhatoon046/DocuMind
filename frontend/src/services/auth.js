@@ -38,6 +38,41 @@ export async function login(email, password) {
   return applySession(await authPost("/auth/login", { email, password }));
 }
 
+/** Second factor after a correct password when the account has TOTP MFA enabled. */
+export async function verifyMfaLogin(mfaToken, code) {
+  return applySession(
+    await authPost("/auth/mfa/verify-login", { mfa_token: mfaToken, code })
+  );
+}
+
+/** Recovery-code sign-in after a correct password. Disables MFA server-side. */
+export async function verifyMfaRecoveryLogin(mfaToken, recoveryCode) {
+  return applySession(
+    await authPost("/auth/mfa/recovery-login", { mfa_token: mfaToken, recovery_code: recoveryCode })
+  );
+}
+
+export async function getMfaStatus() {
+  const { data } = await api.get("/auth/mfa/status");
+  return data;
+}
+
+export async function enrollMfa() {
+  return authPost("/auth/mfa/enroll");
+}
+
+export async function confirmMfa(code) {
+  return authPost("/auth/mfa/confirm", { code });
+}
+
+export async function disableMfa(password, code) {
+  return authPost("/auth/mfa/disable", { password, code });
+}
+
+export async function regenerateRecoveryCodes(password, code) {
+  return authPost("/auth/mfa/recovery-codes/regenerate", { password, code });
+}
+
 export async function requestPasswordReset(email) {
   return authPost("/auth/request-password-reset", { email });
 }
@@ -62,4 +97,28 @@ export async function logout() {
 export async function getMe() {
   const { data } = await api.get("/auth/me");
   return data;
+}
+
+export async function listSessions() {
+  const { data } = await api.get("/auth/sessions");
+  return data;
+}
+
+export async function revokeOtherSessions() {
+  return authPost("/auth/sessions/revoke-others");
+}
+
+export async function revokeSession(sessionId) {
+  return authPost(`/auth/sessions/${encodeURIComponent(sessionId)}/revoke`);
+}
+
+export async function changePassword(currentPassword, newPassword) {
+  return authPost("/auth/change-password", {
+    current_password: currentPassword,
+    new_password: newPassword,
+  });
+}
+
+export async function deleteAccount(password) {
+  return authPost("/auth/account/delete", { password });
 }

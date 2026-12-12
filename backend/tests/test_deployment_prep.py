@@ -5,6 +5,7 @@
 import re
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.config import Settings, get_settings
@@ -22,7 +23,9 @@ def _prod_env(monkeypatch, tmp_path):
         "GOOGLE_API_KEY": "test-key-not-real",
         "ALLOWED_ORIGINS": GOOD_ORIGIN,
         "STORAGE_DIR": str(tmp_path),
-        "DATABASE_URL": "postgresql://user:pass@localhost:5432/documind?sslmode=disable",
+        "DATABASE_URL": "postgresql://user:pass@ep-example-pooler.example.com:5432/documind?sslmode=require",
+        # Explicit: tests must never depend on a developer's backend/.env.
+        "DATABASE_URL_DIRECT": "postgresql://user:pass@localhost:5432/documind?sslmode=require",
         "JWT_SECRET": "j" * 48,
         "EMAIL_PROVIDER": "resend",
         "RESEND_API_KEY": "re_test_key_not_real",
@@ -54,11 +57,33 @@ def test_security_headers_present_in_production(monkeypatch, tmp_path):
 
 
 
-def test_build_command_includes_migrations_and_gunicorn():
+def test_explicit_endpoint_makes_the_account_id_optional(monkeypatch, tmp_path):
+    _prod_env(monkeypatch, tmp_path)
+    monkeypatch.delenv("R2_ACCOUNT_ID", raising=False)
+    get_settings.cache_clear()
+    from app.main import create_app
+
+    with TestClient(create_app()) as client:
+        assert client.get("/health").status_code == 200
+
+
+def test_account_id_is_still_required_without_an_endpoint(monkeypatch, tmp_path):
+    _prod_env(monkeypatch, tmp_path)
+    monkeypatch.delenv("R2_ACCOUNT_ID", raising=False)
+    monkeypatch.delenv("R2_ENDPOINT", raising=False)
+    get_settings.cache_clear()
+    from app.main import create_app
+
+    with pytest.raises(RuntimeError, match="R2_ACCOUNT_ID"):
+        with TestClient(create_app()):
+            pass
+
+
+def test_build_command_excludes_migrations_and_uses_gunicorn():
     from pathlib import Path
 
     content = (Path(__file__).resolve().parents[2] / "render.yaml").read_text()
-    assert "python scripts/migrate.py --apply" in content
+    assert "migrate.py" not in content
     assert "gunicorn app.main:app" in content
     assert "--workers 1" in content
     assert "healthCheckPath: /ready" in content
