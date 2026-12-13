@@ -927,3 +927,57 @@ test("account deletion with a non-401 failure preserves the authenticated sessio
     page.getByText("Your session has expired. Please sign in again.")
   ).toHaveCount(0);
 });
+
+// Interceptor regression: a protected-resource 401 whose refresh also fails must
+// preserve the expiry notice through the login redirect (context-held notice).
+test("interceptor-initiated expiry notice survives the protected-route redirect", async ({ page }) => {
+  const email = uniqueEmail("del401i");
+  const password = "CorrectHorseBatteryStaple42";
+
+  await signupAndVerify(page, email, password);
+  const loginResponse = await loginThroughUi(page, email, password);
+  expect(loginResponse.status()).toBe(200);
+  await page.waitForURL(/\/chat/);
+
+  // Upload first (existing pattern): the chat input only enables once a document is ready.
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "policy.pdf",
+    mimeType: "application/pdf",
+    buffer: Buffer.from(PDF_BASE64, "base64"),
+  });
+  await expect(page.getByText("policy.pdf")).toBeVisible();
+  await expect(page.getByText("Ready", { exact: true })).toBeVisible();
+
+  let chatAttempts = 0;
+  let refreshAttempts = 0;
+  await page.route("**/api/chat", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    chatAttempts += 1;
+    await route.fulfill({
+      status: 401,
+      contentType: "application/json",
+      body: JSON.stringify({
+        error: { code: "AUTH_REQUIRED", message: "Sign in to continue." },
+      }),
+    });
+  });
+  await page.route("**/api/auth/refresh", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    refreshAttempts += 1;
+    await route.fulfill({
+      status: 401,
+      contentType: "application/json",
+      body: JSON.stringify({
+        error: { code: "REFRESH_TOKEN_EXPIRED", message: "Refresh token expired." },
+      }),
+    });
+  });
+
+  await page.fill("#chat-input", "hello");
+  await page.getByRole("button", { name: "Send" }).click();
+
+  await page.waitForURL(/\/login/);
+  expect(chatAttempts).toBeGreaterThanOrEqual(1);
+  expect(refreshAttempts).toBeGreaterThanOrEqual(1);
+  await expect(page.getByText("Your session expired. Sign in again.")).toBeVisible();
+});

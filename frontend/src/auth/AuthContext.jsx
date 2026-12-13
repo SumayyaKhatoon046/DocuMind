@@ -60,7 +60,7 @@ export function AuthProvider({ children }) {
 
   // Let the API layer clear auth + redirect to /login when a session dies (refresh failed).
   useEffect(() => {
-    setOnAuthFailure(clearAuth);
+    setOnAuthFailure((notice) => clearAuth(notice));
     setNavigateToLogin((to, options) => navigate(to, { replace: true, ...options }));
     return () => {
       setOnAuthFailure(null);

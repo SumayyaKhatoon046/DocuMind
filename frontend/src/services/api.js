@@ -99,7 +99,7 @@ function goToLogin(notice) {
 export function handleAuthFailure(notice) {
   clearAccessToken();
   try {
-    onAuthFailure?.();
+    onAuthFailure?.(notice);
   } catch {
     /* a misbehaving listener must not break error propagation */
   }
