@@ -14,7 +14,7 @@ concurrency:
 jobs:
   backend:
     name: Backend tests (Python 3.11)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
       run:
@@ -62,7 +62,7 @@ jobs:
 
   frontend:
     name: Frontend tests and build (Node)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
       run:
@@ -91,7 +91,7 @@ jobs:
 
   e2e:
     name: Playwright end-to-end tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
       run:
