@@ -8,6 +8,7 @@ Phase 4: the error message can be customised (the default text is unchanged), an
 are swept away now and then. Without the sweep, every new session ID would leave a small
 entry behind for as long as the server runs.
 """
+import math
 import threading
 import time
 from collections import defaultdict, deque
@@ -45,5 +46,9 @@ class RateLimiter:
             while hits and now - hits[0] > self.window:
                 hits.popleft()
             if len(hits) >= self.limit:
-                raise AppError(429, "RATE_LIMITED", self.message)
+                oldest = hits[0] if hits else now
+                retry_after = max(1, math.ceil(oldest + self.window - now))
+                raise AppError(
+                    429, "RATE_LIMITED", self.message, headers={"Retry-After": str(retry_after)}
+                )
             hits.append(now)

@@ -18,12 +18,19 @@ class AppError(Exception):
     """Domain/API error carrying an HTTP status code, machine code, and safe message."""
 
     def __init__(
-        self, status_code: int, code: str, message: str, *, reason: str | None = None
+        self,
+        status_code: int,
+        code: str,
+        message: str,
+        *,
+        reason: str | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
+        self.headers = headers
         # Optional stable, non-sensitive reason enum for internal audit events.
         # Never rendered to clients (error_body above is unchanged).
         self.reason = reason
@@ -46,7 +53,11 @@ def register_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(AppError)
     async def handle_app_error(_: Request, exc: AppError) -> JSONResponse:
-        return JSONResponse(status_code=exc.status_code, content=error_body(exc.code, exc.message))
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=error_body(exc.code, exc.message),
+            headers=exc.headers or None,
+        )
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(_: Request, _exc: RequestValidationError) -> JSONResponse:

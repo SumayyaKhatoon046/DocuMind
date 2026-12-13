@@ -6,6 +6,8 @@ from uuid import uuid4
 
 import pytest
 
+from app.errors import AppError
+from app.security.rate_limit import RateLimiter
 from app.services import documents as document_service
 from app.services.document_repo import DocumentRecord, MemoryDocumentRepository
 
@@ -183,3 +185,71 @@ def test_task5_memory_document_repo_update_status():
         assert got is not None and got.status == "ready"
 
     asyncio.run(run())
+
+
+def test_retry_after_header_on_limiter_rejection():
+    limiter = RateLimiter(2, 60)
+    limiter.check("k")
+    limiter.check("k")  # admitted requests raise nothing (no rejection header path)
+    with pytest.raises(AppError) as excinfo:
+        limiter.check("k")
+    err = excinfo.value
+    assert err.status_code == 429
+    assert err.code == "RATE_LIMITED"
+    assert err.headers is not None
+    retry_after = int(err.headers["Retry-After"])
+    assert 1 <= retry_after <= 60
+
+
+def test_retry_after_calculated_from_oldest_hit(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr("app.security.rate_limit.time.monotonic", lambda: clock[0])
+    limiter = RateLimiter(2, 60)
+    limiter.check("k")
+    limiter.check("k")
+    clock[0] = 130.0
+    with pytest.raises(AppError) as excinfo:
+        limiter.check("k")
+    assert excinfo.value.headers == {"Retry-After": "30"}
+
+
+def test_app_error_headers_backward_compatible():
+    plain = AppError(400, "X", "m")
+    assert plain.headers is None
+    assert (plain.status_code, plain.code, plain.message) == (400, "X", "m")
+    carried = AppError(429, "RATE_LIMITED", "slow down", headers={"Retry-After": "30"})
+    assert carried.headers == {"Retry-After": "30"}
+
+
+def test_http_429_includes_retry_after_and_unchanged_body(make_api):
+    client = make_api(
+        JWT_SECRET="jwt-test-secret-" + "j" * 48,
+        AUTH_IP_RATE_LIMIT_PER_MINUTE=10,
+        AUTH_PEER_IP_RATE_LIMIT_PER_MINUTE=2,
+        AUTH_EMAIL_RATE_LIMIT_PER_MINUTE=100,
+        AUTH_GLOBAL_RATE_LIMIT_PER_MINUTE=50,
+    )
+    client.app.state.email_sender = _FakeEmailSender()
+    csrf = _csrf_headers(client)["X-CSRF-Token"]
+    ok = None
+    for idx in range(2):
+        ok = client.post(
+            "/auth/signup",
+            headers={"X-CSRF-Token": csrf, "X-Session-ID": str(uuid4())},
+            json={"email": f"ra-{idx}@example.com", "password": "CorrectHorseBatteryStaple42"},
+        )
+        assert ok.status_code == 201, ok.text
+    assert "retry-after" not in ok.headers  # successful responses are unaffected
+    r = client.post(
+        "/auth/signup",
+        headers={"X-CSRF-Token": csrf, "X-Session-ID": str(uuid4())},
+        json={"email": "ra-2@example.com", "password": "CorrectHorseBatteryStaple42"},
+    )
+    assert r.status_code == 429
+    assert r.json()["error"]["code"] == "RATE_LIMITED"
+    retry_after = int(r.headers["retry-after"])
+    assert 1 <= retry_after <= 60
+    # Ordinary errors without custom headers gain no Retry-After.
+    plain = client.get("/documents")
+    assert plain.status_code == 400
+    assert "retry-after" not in plain.headers
