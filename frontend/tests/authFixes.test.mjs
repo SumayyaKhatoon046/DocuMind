@@ -49,5 +49,5 @@ test("P3: auth state has no SIGNUP action; only SESSION authenticates; signup no
 test("P3: AUTH_FAILURE clears in-memory auth", () => {
   const authed = { user: { id: "u" }, accessToken: "t", loading: false, isAuthenticated: true };
   const s = authReducer(authed, { type: "AUTH_FAILURE" });
-  assert.deepEqual(s, { user: null, accessToken: null, loading: false, isAuthenticated: false });
+  assert.deepEqual(s, { user: null, accessToken: null, loading: false, isAuthenticated: false, authNotice: null });
 });

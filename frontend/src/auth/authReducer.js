@@ -7,6 +7,7 @@ export const initialAuthState = Object.freeze({
   accessToken: null, // in-memory only
   loading: true, // true while the initial silent refresh runs
   isAuthenticated: false,
+  authNotice: null, // one-shot notice for the login page (e.g. expired session)
 });
 
 export function authReducer(state = initialAuthState, action) {
@@ -20,12 +21,22 @@ export function authReducer(state = initialAuthState, action) {
         accessToken: action.accessToken ?? null,
         loading: false,
         isAuthenticated: Boolean(action.user),
+        authNotice: null,
       };
 
     case "NOT_AUTHENTICATED": // initial check finished, no session
     case "LOGOUT":
     case "AUTH_FAILURE":
-      return { user: null, accessToken: null, loading: false, isAuthenticated: false };
+      return {
+        user: null,
+        accessToken: null,
+        loading: false,
+        isAuthenticated: false,
+        authNotice: action.authNotice ?? null,
+      };
+
+    case "CLEAR_AUTH_NOTICE": // consumed by the login page after display
+      return state.authNotice == null ? state : { ...state, authNotice: null };
 
     default:
       return state;

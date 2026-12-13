@@ -857,3 +857,73 @@ test("public pages stay responsive and keyboard accessible", async ({ page }) =>
   await expect(page.getByLabel("Email")).toBeVisible();
   await noOverflow();
 });
+
+// U2 regression: an HTTP 401 from account deletion must clear stale auth state and
+// redirect to /login with the expired-session notice. The delete request is
+// intercepted and fulfilled locally, so no real account is deleted.
+test("account deletion with an expired session (401) clears auth and redirects to login", async ({ page }) => {
+  const email = uniqueEmail("del401");
+  const password = "CorrectHorseBatteryStaple42";
+
+  await signupAndVerify(page, email, password);
+  const loginResponse = await loginThroughUi(page, email, password);
+  expect(loginResponse.status()).toBe(200);
+  await page.waitForURL(/\/chat/);
+
+  let deleteAttempts = 0;
+  await page.route("**/auth/account/delete", async (route) => {
+    deleteAttempts += 1;
+    await route.fulfill({
+      status: 401,
+      contentType: "application/json",
+      body: JSON.stringify({
+        error: { code: "AUTH_REQUIRED", message: "Sign in to continue." },
+      }),
+    });
+  });
+
+  await page.fill("#delete-password", password);
+  await page.getByRole("button", { name: "Delete account" }).click();
+  await page.getByRole("button", { name: "Yes, delete my account" }).click();
+
+  await page.waitForURL(/\/login/);
+  expect(deleteAttempts).toBeGreaterThanOrEqual(1);
+  await expect(
+    page.getByText("Your session has expired. Please sign in again.")
+  ).toBeVisible();
+});
+
+// U2 regression: a non-401 account-deletion failure preserves the authenticated
+// session (no clearing, no login redirect, no expired-session notice).
+test("account deletion with a non-401 failure preserves the authenticated session", async ({ page }) => {
+  const email = uniqueEmail("del400");
+  const password = "CorrectHorseBatteryStaple42";
+
+  await signupAndVerify(page, email, password);
+  const loginResponse = await loginThroughUi(page, email, password);
+  expect(loginResponse.status()).toBe(200);
+  await page.waitForURL(/\/chat/);
+
+  let deleteAttempts = 0;
+  await page.route("**/auth/account/delete", async (route) => {
+    deleteAttempts += 1;
+    await route.fulfill({
+      status: 400,
+      contentType: "application/json",
+      body: JSON.stringify({
+        error: { code: "INVALID_CREDENTIALS", message: "Current password is incorrect." },
+      }),
+    });
+  });
+
+  await page.fill("#delete-password", password);
+  await page.getByRole("button", { name: "Delete account" }).click();
+  await page.getByRole("button", { name: "Yes, delete my account" }).click();
+
+  await expect(page.getByText("Current password is incorrect.")).toBeVisible();
+  expect(deleteAttempts).toBeGreaterThanOrEqual(1);
+  expect(page.url()).toMatch(/\/chat/);
+  await expect(
+    page.getByText("Your session has expired. Please sign in again.")
+  ).toHaveCount(0);
+});

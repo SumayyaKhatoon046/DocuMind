@@ -210,14 +210,14 @@ export default function AccountPanel() {
     setMessage(null);
     try {
       const data = await authApi.deleteAccount(deletePassword);
-      clearAuth();
+      clearAuth(data?.message ?? "Your account was deleted.");
       navigate("/login", {
         replace: true,
         state: { authNotice: data?.message ?? "Your account was deleted." },
       });
     } catch (err) {
       if (isUnauthorizedError(err)) {
-        clearAuth();
+        clearAuth("Your session has expired. Please sign in again.");
         navigate("/login", {
           replace: true,
           state: { authNotice: "Your session has expired. Please sign in again." },

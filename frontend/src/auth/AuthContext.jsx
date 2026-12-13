@@ -21,9 +21,13 @@ export function AuthProvider({ children }) {
     dispatch({ type: "SESSION", user: data?.user ?? null, accessToken });
   }, []);
 
-  const clearAuth = useCallback(() => {
+  const clearAuth = useCallback((authNotice = null) => {
     clearAccessToken();
-    dispatch({ type: "AUTH_FAILURE" });
+    dispatch({ type: "AUTH_FAILURE", authNotice });
+  }, []);
+
+  const clearAuthNotice = useCallback(() => {
+    dispatch({ type: "CLEAR_AUTH_NOTICE" });
   }, []);
 
   // Silent refresh on app load: a page reload keeps the session via the HttpOnly cookie.
@@ -116,12 +120,14 @@ export function AuthProvider({ children }) {
     accessToken: state.accessToken, // in memory only
     loading: state.loading,
     isAuthenticated: state.isAuthenticated,
+    authNotice: state.authNotice,
     login,
     completeMfaLogin,
     completeMfaRecoveryLogin,
     signup,
     logout,
     clearAuth,
+    clearAuthNotice,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

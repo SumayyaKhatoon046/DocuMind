@@ -1,5 +1,5 @@
 import { Lock } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext.jsx";
 import { submitLogin, submitMfaLogin, submitMfaRecoveryLogin } from "../auth/formFlows.js";
@@ -16,11 +16,19 @@ import {
 import { postLoginRedirect } from "../protectedRoute.js";
 
 export default function LoginPage() {
-  const { login, completeMfaLogin, completeMfaRecoveryLogin, isAuthenticated, loading } = useAuth();
+  const {
+    login,
+    completeMfaLogin,
+    completeMfaRecoveryLogin,
+    isAuthenticated,
+    loading,
+    authNotice: contextAuthNotice,
+    clearAuthNotice,
+  } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const from = location.state?.from;
-  const authNotice = location.state?.authNotice;
+  const navigationNotice = location.state?.authNotice;
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -31,6 +39,12 @@ export default function LoginPage() {
   const [errors, setErrors] = useState({});
   const [serverError, setServerError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  // Capture the notice once per mount (navigation state first, then the context-held
+  // one-shot notice), then consume the context copy so it cannot reappear later.
+  const [displayedNotice] = useState(() => navigationNotice ?? contextAuthNotice ?? null);
+  useEffect(() => {
+    if (contextAuthNotice) clearAuthNotice();
+  }, [contextAuthNotice, clearAuthNotice]);
 
   // Authenticated user shouldn't see the login form. Keep this AFTER all hooks: returning
   // earlier would change the number of hooks between renders and break the Rules of Hooks.
@@ -137,9 +151,9 @@ export default function LoginPage() {
       }
     >
       <form onSubmit={onSubmit} noValidate className="space-y-5">
-        {authNotice && (
+        {displayedNotice && (
           <p role="status" className={noticePanelClass}>
-            {authNotice}
+            {displayedNotice}
           </p>
         )}
         {serverError && (
