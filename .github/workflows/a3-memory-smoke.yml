@@ -231,7 +231,8 @@ jobs:
           elif timeout 5 systemd-run --user --scope -- true >/tmp/a3-userbus.log 2>&1; then
             # User bus positively available: stdin inheritance test, capturing rc/diagnostics BEFORE
             # any re-check (B140-01 timing-race classification retained for the stdin variant).
-            out=$(printf 'A3FD3OK\n' | timeout 10 systemd-run --user --scope --pipe -- bash -c 'IFS= read -r -t 5 line || exit 9; [ "$line" = "A3FD3OK" ] && printf "%s" "$line"' 2>/tmp/a3-stdin-user.log); probe_rc=$?
+            probe_rc=0
+            out=$(printf 'A3FD3OK\n' | timeout 10 systemd-run --user --scope --pipe -- bash -c 'IFS= read -r -t 5 line || exit 9; [ "$line" = "A3FD3OK" ] && printf "%s" "$line"' 2>/tmp/a3-stdin-user.log) || probe_rc=$?
             if [ "$out" = "A3FD3OK" ]; then
               record fd0_systemd_user PASS "stdin token line received"
             elif timeout 5 systemd-run --user --scope -- true >/tmp/a3-userbus2.log 2>&1; then
