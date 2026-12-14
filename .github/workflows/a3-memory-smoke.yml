@@ -120,7 +120,7 @@ jobs:
               record systemd_properties FAIL "unexpected properties output: $(echo "$PROPS" | tr '\n' ' ')"
             fi
             # --- cgroup files: classify each separately (read-only except same-value memory.max). ---
-            for f in memory.current memory.peak memory.events memory.max memory.swap.max cgroup.events; do
+            for f in memory.current memory.peak memory.events memory.max memory.swap.max memory.oom.group cgroup.events; do
               if [ -f "/sys/fs/cgroup$CG/$f" ] && [ -r "/sys/fs/cgroup$CG/$f" ]; then
                 record "cgroup_file_$f" PASS "$(cat "/sys/fs/cgroup$CG/$f" 2>/dev/null | tr '\n' ' ' | cut -c1-120)"
               elif [ -e "/sys/fs/cgroup$CG/$f" ]; then
@@ -129,6 +129,28 @@ jobs:
                 record "cgroup_file_$f" BLOCKED "absent in disposable scope"
               fi
             done
+            # --- E8 ladder (v1.8): file-first readback, set-property, direct-write fallback. ---
+            OOMFILE="/sys/fs/cgroup$CG/memory.oom.group"
+            OOMVAL=$(cat "$OOMFILE" 2>/dev/null || echo unreadable)
+            if [ "$OOMVAL" = "0" ]; then
+              record memory_oom_group PASS "memory.oom.group=0 readback (observed, mechanism=default inheritance)"
+            else
+              timeout 5 sudo -n systemctl set-property "$UNIT" MemoryOOMGroup=0 >/tmp/a3-oomset.log 2>&1 || true
+              OOMVAL=$(cat "$OOMFILE" 2>/dev/null || echo unreadable)
+              if [ "$OOMVAL" = "0" ]; then
+                record memory_oom_group PASS "memory.oom.group=0 after systemctl set-property + file readback"
+              else
+                timeout 5 sudo -n sh -c 'printf %s "$1" > "$2"' sh 0 "$OOMFILE" >/tmp/a3-oomwrite.log 2>&1 || true
+                OOMVAL=$(cat "$OOMFILE" 2>/dev/null || echo unreadable)
+                if [ "$OOMVAL" = "0" ]; then
+                  record memory_oom_group PASS "memory.oom.group=0 after direct cgroupfs write + file readback"
+                elif [ "$OOMVAL" = "unreadable" ]; then
+                  record memory_oom_group BLOCKED "memory.oom.group unreadable after set-property/direct-write attempts"
+                else
+                  record memory_oom_group FAIL "memory.oom.group=$OOMVAL after establishment attempts (set-property + direct write, file readback)"
+                fi
+              fi
+            fi
             # memory.peak while workload alive (sleep 5 window).
             if [ -r "/sys/fs/cgroup$CG/memory.peak" ]; then
               record memory_peak PASS "during=$(cat "/sys/fs/cgroup$CG/memory.peak") at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -181,51 +203,52 @@ jobs:
             record oomgroup_assignment BLOCKED "systemd-run/sudo unavailable"
           fi
 
-          # --- fd 3 survival across boundaries (each recorded independently). ---
-          fd_probe() { # $1 label, $2 command-prefix-words...
+          # --- Stdin-bootstrap token delivery probes (v1.8; each boundary recorded independently). ---
+          # Reader mimics the design bootstrap: bounded read of one line from stdin, exact sentinel
+          # check, token never in argv/env/file/log beyond this probe's own stdout echo of the
+          # sentinel. sudo closes fd>2 but preserves stdin; systemd-run --pipe forwards stdin.
+          stdin_probe() { # $1 label, rest = command-prefix-words...
             label=$1; shift
-            out=$(exec 3< <(printf 'A3FD3OK\n'); timeout 10 "$@" bash -c 'read -r line <&3; printf "%s" "$line"' 2>/tmp/a3-fd.log) && \
-              [ "$out" = "A3FD3OK" ] && record "fd3_$label" PASS "token line received" || record "fd3_$label" FAIL "not received: $(tail -n 1 /tmp/a3-fd.log)"
+            out=$(printf 'A3FD3OK\n' | timeout 10 "$@" bash -c 'IFS= read -r -t 5 line || exit 9; [ "$line" = "A3FD3OK" ] && printf "%s" "$line"' 2>/tmp/a3-stdin.log) && \
+              [ "$out" = "A3FD3OK" ] && record "fd0_$label" PASS "stdin token line received" || record "fd0_$label" FAIL "not received: $(tail -n 1 /tmp/a3-stdin.log)"
           }
-          fd_probe direct
+          stdin_probe direct
           # setpriv tested only in the design's root-context path (root setpriv dropping to the
-          # runner uid/gid with --clear-groups, as the root scope-main does); the unprivileged
-          # variant cannot clear groups and is not probed (Batch 136 root cause).
+          # runner uid/gid with --clear-groups); stdin survives it as stdio. Unprivileged variant
+          # cannot clear groups and is not probed (Batch 136 root cause).
           if command -v setpriv >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
-            fd_probe setpriv_root sudo -n setpriv --reuid "$(id -u)" --regid "$(id -g)" --clear-groups
+            stdin_probe setpriv_root sudo -n setpriv --reuid "$(id -u)" --regid "$(id -g)" --clear-groups
           else
-            record fd3_setpriv_root BLOCKED "setpriv root-context unavailable (setpriv/sudo missing)"
+            record fd0_setpriv_root BLOCKED "setpriv root-context unavailable (setpriv/sudo missing)"
           fi
-          # fd3 attribution split (Batch 137): sudo-only vs systemd-only boundaries, each recorded
-          # independently; the combined chain probe below remains the design-path measurement.
           if sudo -n true 2>/dev/null; then
-            fd_probe sudo_only sudo -n
+            stdin_probe sudo_only sudo -n
           else
-            record fd3_sudo_only BLOCKED "sudo unavailable"
+            record fd0_sudo_only BLOCKED "sudo unavailable"
           fi
           if ! command -v systemd-run >/dev/null 2>&1; then
-            record fd3_systemd_user BLOCKED "systemd-run not found"
+            record fd0_systemd_user BLOCKED "systemd-run not found"
           elif timeout 5 systemd-run --user --scope -- true >/tmp/a3-userbus.log 2>&1; then
-            # User bus positively available (same runner identity/environment): run inheritance test,
-            # capturing exit code + diagnostics BEFORE any re-check (B140-01 timing-race fix).
-            out=$(exec 3< <(printf 'A3FD3OK\n'); timeout 10 systemd-run --user --scope bash -c 'read -r line <&3; printf "%s" "$line"' 2>/tmp/a3-fd-user.log); probe_rc=$?
+            # User bus positively available: stdin inheritance test, capturing rc/diagnostics BEFORE
+            # any re-check (B140-01 timing-race classification retained for the stdin variant).
+            out=$(printf 'A3FD3OK\n' | timeout 10 systemd-run --user --scope --pipe -- bash -c 'IFS= read -r -t 5 line || exit 9; [ "$line" = "A3FD3OK" ] && printf "%s" "$line"' 2>/tmp/a3-stdin-user.log); probe_rc=$?
             if [ "$out" = "A3FD3OK" ]; then
-              record fd3_systemd_user PASS "token line received"
+              record fd0_systemd_user PASS "stdin token line received"
             elif timeout 5 systemd-run --user --scope -- true >/tmp/a3-userbus2.log 2>&1; then
-              # Bus still available at re-check: genuine inheritance failure, original evidence kept.
-              record fd3_systemd_user FAIL "not received (user bus re-verified available): $(tail -n 1 /tmp/a3-fd-user.log)"
+              record fd0_systemd_user FAIL "not received (user bus re-verified available): $(tail -n 1 /tmp/a3-stdin-user.log)"
             else
-              # Bus gone/ambiguous at re-check: failure cannot be attributed to inheritance -> BLOCKED.
-              record fd3_systemd_user BLOCKED "probe failed rc=$probe_rc and user-bus re-check failed rc=$?: $(tail -n 1 /tmp/a3-userbus2.log) (original probe: $(tail -n 1 /tmp/a3-fd-user.log))"
+              record fd0_systemd_user BLOCKED "probe failed rc=$probe_rc and user-bus re-check failed rc=$?: $(tail -n 1 /tmp/a3-userbus2.log) (original probe: $(tail -n 1 /tmp/a3-stdin-user.log))"
             fi
           else
-            # Bus unavailable, pre-check timed out (124), or ambiguous error: BLOCKED, never FAIL/PASS.
-            record fd3_systemd_user BLOCKED "systemd user bus unavailable rc=$?: $(tail -n 1 /tmp/a3-userbus.log)"
+            record fd0_systemd_user BLOCKED "systemd user bus unavailable rc=$?: $(tail -n 1 /tmp/a3-userbus.log)"
           fi
+          # Combined design path: sudo + systemd-run --pipe bootstrap reads stdin, then hands the
+          # token to an in-scope fd3 pipe it creates itself (no descriptor crosses sudo/systemd).
           if command -v systemd-run >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
-            fd_probe systemd_run_sudo sudo -n systemd-run --scope
+            out=$(printf 'A3FD3OK\n' | timeout 10 sudo -n systemd-run --scope --pipe -- bash -c 'IFS= read -r -t 5 tok || exit 9; [ "$tok" = "A3FD3OK" ] || exit 8; exec 3< <(printf "%s\n" "$tok"); IFS= read -r x <&3; printf "%s" "$x"' 2>/tmp/a3-stdin-combined.log) && \
+              [ "$out" = "A3FD3OK" ] && record fd0_systemd_run_sudo PASS "stdin bootstrap + in-scope fd3 handoff received" || record fd0_systemd_run_sudo FAIL "not received: $(tail -n 1 /tmp/a3-stdin-combined.log)"
           else
-            record fd3_systemd_run_sudo BLOCKED "systemd-run/sudo unavailable"
+            record fd0_systemd_run_sudo BLOCKED "systemd-run/sudo unavailable"
           fi
 
           # --- pidfd probe on a disposable child (identity-bound, signal 0 only). ---
