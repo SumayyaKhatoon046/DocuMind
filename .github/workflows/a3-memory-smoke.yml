@@ -1,0 +1,363 @@
+name: A3 memory capability smoke
+
+# Dedicated, manually dispatched A3 runtime capability smoke test (Batch 117, A20).
+# Creates exactly one bounded smoke job on ubuntu-24.04. It does not run the
+# application test suites, install packages, use secrets, or modify runner
+# configuration. All experiments are fail-closed: a capability that cannot be
+# demonstrated in a safe delegated scope is reported BLOCKED/NOT RUN, never
+# retried with elevated or broadened operations. Normative reference:
+# docs/MEMORY_SCOPE_DESIGN.md v1.7 (SS15.2 assumptions under test).
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: documind-a3-smoke
+  cancel-in-progress: false
+
+jobs:
+  a3-smoke:
+    name: A3 cgroup/systemd capability smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      A3_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Runner and tool metadata (discovery only)
+        run: |
+          echo "UTC: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "runner: ${{ runner.os }} ${{ runner.arch }} temp=${{ runner.temp }}"
+          uname -a || true
+          uname -r || true
+          uname -m || true
+          id || true
+          systemd --version 2>/dev/null | head -n 1 || echo "systemd: NOT FOUND"
+          echo "cgroup2: $(stat -fc %T /sys/fs/cgroup 2>/dev/null || echo 'unavailable')"
+          echo "self cgroup: $(cat /proc/self/cgroup 2>/dev/null || echo 'unavailable')"
+          for t in systemd-run systemctl setpriv sudo python3 timeout; do
+            if command -v "$t" >/dev/null 2>&1; then echo "tool $t: $(command -v $t)"; else echo "tool $t: NOT FOUND"; fi
+          done
+          if sudo -n true 2>/dev/null; then echo "sudo -n: AVAILABLE (non-interactive)"; else echo "sudo -n: UNAVAILABLE"; fi
+          python3 --version || true
+
+      - name: Bounded A3 capability smoke (fail-closed)
+        shell: bash
+        run: |
+          set -u
+          set -o pipefail
+          RESULTS="$(mktemp)"
+          UNIT="documind-a3-${A3_RUN_ID}.scope"
+          SLICE_UNIT="documind-a3-${A3_RUN_ID}.slice"
+          SCOPE_SLEEP_PID=""
+          record() { echo "RESULT|$1|$2|$3" | tee -a "$RESULTS"; }
+          cleanup() {
+            # Narrow cleanup: only the unit/slice/pids created by this script.
+            if [ -n "$SCOPE_SLEEP_PID" ] && kill -0 "$SCOPE_SLEEP_PID" 2>/dev/null; then
+              kill "$SCOPE_SLEEP_PID" 2>/dev/null || true
+            fi
+            sudo -n systemctl stop "$UNIT" >/dev/null 2>&1 || true
+            sudo -n systemctl reset-failed "$UNIT" >/dev/null 2>&1 || true
+            sudo -n systemctl stop "$SLICE_UNIT" >/dev/null 2>&1 || true
+            sudo -n systemctl reset-failed "$SLICE_UNIT" >/dev/null 2>&1 || true
+            echo "cleanup: attempted stop/reset-failed for $UNIT and $SLICE_UNIT only"
+          }
+          trap cleanup EXIT
+
+          # --- Preflight gate: a disposable scope must be creatable safely. ---
+          PREFLIGHT=failed
+          if command -v systemd-run >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+            if timeout 15 sudo -n systemd-run --scope --unit="$UNIT" \
+                 -p MemoryMax=512M -p MemorySwapMax=0 -p MemoryOOMGroup=0 \
+                 -- sleep 5 >/tmp/a3-scope.log 2>&1 &
+            then
+              SCOPE_SLEEP_PID=$!
+              for i in 1 2 3 4 5 6 7 8 9 10; do
+                CG=$(sudo -n systemctl show "$UNIT" -p ControlGroup --value 2>/dev/null || true)
+                [ -n "$CG" ] && [ -d "/sys/fs/cgroup$CG" ] && break
+                sleep 1
+              done
+              if [ -n "${CG:-}" ] && [ -d "/sys/fs/cgroup$CG" ]; then
+                PREFLIGHT=ok
+                record scope_create PASS "unit=$UNIT control_group=$CG"
+              else
+                record scope_create BLOCKED "systemd-run launched but ControlGroup not observable; log: $(tail -n 3 /tmp/a3-scope.log | tr '\n' ' ')"
+              fi
+            else
+              record scope_create BLOCKED "systemd-run launch rejected"
+            fi
+          else
+            record scope_create BLOCKED "systemd-run or passwordless sudo unavailable"
+          fi
+
+          if [ "$PREFLIGHT" != ok ]; then
+            record controller_memory BLOCKED "no disposable scope; delegation unproven"
+            record systemd_properties BLOCKED "no disposable scope exists to inspect"
+            record cgroup_files BLOCKED "no disposable scope cgroup"
+            record memory_peak BLOCKED "no disposable scope cgroup"
+            record populated_transition BLOCKED "no disposable scope cgroup"
+          else
+            # --- Controllers: memory must be delegated to the scope's parent. ---
+            PARENT=$(dirname "/sys/fs/cgroup$CG")
+            if grep -qw memory "$PARENT/cgroup.controllers" 2>/dev/null; then
+              record controller_memory PASS "parent=$PARENT controllers=$(tr '\n' ' ' < "$PARENT/cgroup.controllers")"
+            else
+              record controller_memory FAIL "memory not in parent controllers: $(cat "$PARENT/cgroup.controllers" 2>/dev/null || echo unreadable)"
+            fi
+            # --- systemd properties recognized/exposed on the transient scope. ---
+            PROPS=$(sudo -n systemctl show "$UNIT" -p MemoryMax -p MemorySwapMax -p MemoryOOMGroup 2>/dev/null || true)
+            echo "properties: $PROPS"
+            if echo "$PROPS" | grep -q "MemoryMax=536870912" && echo "$PROPS" | grep -q "MemorySwapMax=0" && echo "$PROPS" | grep -q "^MemoryOOMGroup=0$"; then
+              record systemd_properties PASS "MemoryMax=536870912, MemorySwapMax=0, MemoryOOMGroup=0 all positively observed"
+            elif echo "$PROPS" | grep -q "MemoryMax=536870912" && echo "$PROPS" | grep -q "MemorySwapMax=0"; then
+              record systemd_properties PARTIAL "MemoryMax/MemorySwapMax observed but MemoryOOMGroup missing/unexpected: $(echo "$PROPS" | grep MemoryOOMGroup || echo absent) — never PASS without it"
+            else
+              record systemd_properties FAIL "unexpected properties output: $(echo "$PROPS" | tr '\n' ' ')"
+            fi
+            # --- cgroup files: classify each separately (read-only except same-value memory.max). ---
+            for f in memory.current memory.peak memory.events memory.max memory.swap.max cgroup.events; do
+              if [ -f "/sys/fs/cgroup$CG/$f" ] && [ -r "/sys/fs/cgroup$CG/$f" ]; then
+                record "cgroup_file_$f" PASS "$(cat "/sys/fs/cgroup$CG/$f" 2>/dev/null | tr '\n' ' ' | cut -c1-120)"
+              elif [ -e "/sys/fs/cgroup$CG/$f" ]; then
+                record "cgroup_file_$f" FAIL "exists but unreadable by runner user"
+              else
+                record "cgroup_file_$f" BLOCKED "absent in disposable scope"
+              fi
+            done
+            # memory.peak while workload alive (sleep 5 window).
+            if [ -r "/sys/fs/cgroup$CG/memory.peak" ]; then
+              record memory_peak PASS "during=$(cat "/sys/fs/cgroup$CG/memory.peak") at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            else
+              record memory_peak BLOCKED "memory.peak not readable during workload"
+            fi
+            POP=$(awk '/^populated/{print $2}' "/sys/fs/cgroup$CG/cgroup.events" 2>/dev/null || echo unknown)
+            if [ "$POP" = "1" ]; then
+              record populated_transition PASS "populated=1 observed while scope alive"
+            elif [ "$POP" = "0" ]; then
+              record populated_transition FAIL "populated=0 while scope workload alive contradicts live populated cgroup"
+            else
+              record populated_transition BLOCKED "populated unreadable/unknown (POP=$POP); never PASS on unknown"
+            fi
+            # Same-value memory.max write probe (no semantic change), as runner user only.
+            if [ -w "/sys/fs/cgroup$CG/memory.max" ]; then
+              record memory_max_writable_by_user PASS "writable (not exercised beyond same-value semantics)"
+            else
+              record memory_max_writable_by_user PARTIAL "not writable by runner user (root-owned scope dir expected)"
+            fi
+          fi
+
+          # --- Declaration-order slice attempt (transient slice must be creatable). ---
+          if timeout 10 sudo -n systemd-run --scope --slice="$SLICE_UNIT" --unit="documind-a3s-${A3_RUN_ID}.scope" -- sleep 1 >/tmp/a3-slice.log 2>&1; then
+            record slice_create PASS "transient slice $SLICE_UNIT accepted"
+          else
+            record slice_create BLOCKED "transient slice creation rejected: $(tail -n 2 /tmp/a3-slice.log | tr '\n' ' ')"
+          fi
+
+          # --- fd 3 survival across boundaries (each recorded independently). ---
+          fd_probe() { # $1 label, $2 command-prefix-words...
+            label=$1; shift
+            out=$(exec 3< <(printf 'A3FD3OK\n'); timeout 10 "$@" bash -c 'read -r line <&3; printf "%s" "$line"' 2>/tmp/a3-fd.log) && \
+              [ "$out" = "A3FD3OK" ] && record "fd3_$label" PASS "token line received" || record "fd3_$label" FAIL "not received: $(tail -n 1 /tmp/a3-fd.log)"
+          }
+          fd_probe direct
+          if command -v setpriv >/dev/null 2>&1; then
+            fd_probe setpriv setpriv --reuid "$(id -u)" --regid "$(id -g)" --clear-groups
+          else
+            record fd3_setpriv BLOCKED "setpriv not found"
+          fi
+          if command -v systemd-run >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+            fd_probe systemd_run_sudo sudo -n systemd-run --scope
+          else
+            record fd3_systemd_run_sudo BLOCKED "systemd-run/sudo unavailable"
+          fi
+
+          # --- pidfd probe on a disposable child (identity-bound, signal 0 only). ---
+          python3 - <<'PY' | tee -a "$RESULTS" || { grep -q 'RESULT|pidfd_probe|' "$RESULTS" || record pidfd_probe BLOCKED "python probe exited non-zero without emitting a result"; }
+          import ctypes, os, sys, time
+          libc = ctypes.CDLL(None, use_errno=True)
+          libc.syscall.restype = ctypes.c_long
+          arch = os.uname().machine
+          NR_OPEN, NR_SEND = 434, 424  # x86_64/aarch64 pidfd_open/pidfd_send_signal
+          child = os.fork()
+          if child == 0:
+              os.execvp("sleep", ["sleep", "30"])
+          # Cleanup is resolved BEFORE the single RESULT is emitted (B122-02): no PASS is printed
+          # until kill/reap/close have completed or failed explicitly.
+          status = None; detail = ""
+          try:
+              def start_of(pid):
+                  with open(f"/proc/{pid}/stat") as f: return int(f.read().rsplit(") ",1)[1].split()[19])
+              s1 = start_of(child)
+              fd = libc.syscall(NR_OPEN, child, 0)
+              if fd < 0:
+                  status, detail = "FAIL", f"pidfd_open errno={ctypes.get_errno()}"
+              else:
+                  try:
+                      s2 = start_of(child)
+                      rc = libc.syscall(NR_SEND, fd, 0, None, 0)  # pidfd_send_signal(fd, sig=0, info=NULL, flags=0): permission probe only, delivers nothing
+                      err = ctypes.get_errno()
+                      ok = (s1 == s2) and rc == 0
+                      kind = "ok" if rc == 0 else ("unsupported" if err == 38 else ("permission_denied" if err in (1, 13) else f"other_errno_{err}"))
+                      status = "PASS" if ok else "FAIL"
+                      detail = f"pid={child} start={s1} stable={s1==s2} signal0_rc={rc} errno={err} kind={kind}"
+                  finally:
+                      os.close(fd)
+          except Exception as e:
+              status, detail = "BLOCKED", f"{type(e).__name__}: {e}"
+          cleanup_error = ""
+          try:
+              os.kill(child, 9)
+          except ProcessLookupError:
+              pass  # already exited: expected, not a failure
+          except Exception as e:
+              cleanup_error = f"kill {type(e).__name__}: {e}"
+          try:
+              os.waitpid(child, 0)
+          except ChildProcessError:
+              pass  # already reaped: expected, not a failure
+          except Exception as e:
+              cleanup_error += f" waitpid {type(e).__name__}: {e}"
+          if cleanup_error:
+              detail += f" cleanup_failed:{cleanup_error.strip()}"
+              if status == "PASS": status = "FAIL"  # cleanup failure can never stand as PASS
+          print(f"RESULT|pidfd_probe|{status}|{detail}")
+          PY
+
+          # --- Subreaper adoption probe (disposable double-fork, bounded). ---
+          python3 - <<'PY' | tee -a "$RESULTS" || record subreaper BLOCKED "python probe exited non-zero"
+          import ctypes, os, sys, time
+          libc = ctypes.CDLL(None, use_errno=True)
+          PR_SET_CHILD_SUBREAPER = 36
+          if libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
+              print(f"RESULT|subreaper|FAIL|prctl errno={ctypes.get_errno()}")
+              sys.exit(0)
+          r, w = os.pipe()
+          mid = os.fork()
+          if mid == 0:
+              g = os.fork()
+              if g == 0:
+                  os.write(w, str(os.getpid()).encode())
+                  time.sleep(30)
+                  os._exit(0)
+              os._exit(0)
+          os.waitpid(mid, 0)
+          os.close(w)
+          grandchild = int(os.read(r, 32).decode())
+          def stat_ppid_start(pid):
+              with open(f"/proc/{pid}/stat") as f: parts = f.read().rsplit(") ", 1)[1].split()
+              return int(parts[1]), int(parts[19])  # ppid (field 4), start_time (field 22)
+          def reap_poll(pid, seconds):
+              deadline = time.monotonic() + seconds
+              while time.monotonic() < deadline:
+                  try:
+                      wpid, _ = os.waitpid(pid, os.WNOHANG)
+                  except ChildProcessError:
+                      return False
+                  if wpid == pid: return True
+                  time.sleep(0.05)
+              return False
+          # Bounded adoption poll: adopted iff grandchild's ppid becomes us (or it exits and we reap it).
+          g_start = None; adopted = False; reaped = False
+          deadline = time.monotonic() + 5
+          while time.monotonic() < deadline:
+              try:
+                  found_ppid, found_start = stat_ppid_start(grandchild)
+              except (FileNotFoundError, IndexError, ValueError):
+                  # Already exited: only acceptable if we reap it below.
+                  try:
+                      wpid, _ = os.waitpid(grandchild, os.WNOHANG)
+                      if wpid == grandchild: adopted = reaped = True
+                  except ChildProcessError:
+                      pass
+                  break
+              if g_start is None: g_start = found_start
+              if found_start != g_start:
+                  print(f"RESULT|subreaper|FAIL|identity changed pid={grandchild} start {g_start}->{found_start} (possible reuse; not signalled)")
+                  sys.exit(0)
+              if found_ppid == os.getpid():
+                  adopted = True; break
+              time.sleep(0.05)
+          if reaped:
+              print(f"RESULT|subreaper|PASS|orphan adoptee pid={grandchild} adopted and reaped")
+          elif adopted:
+              # Identity revalidated (pid + same start_time) immediately before signalling only this pid.
+              try:
+                  _, now_start = stat_ppid_start(grandchild)
+                  if now_start != g_start:
+                      print(f"RESULT|subreaper|FAIL|identity changed before kill pid={grandchild}; not signalled, cleanup-incomplete")
+                  else:
+                      os.kill(grandchild, 9)
+                      done = reap_poll(grandchild, 5)
+                      print(f"RESULT|subreaper|{'PASS' if done else 'FAIL'}|orphan adoptee pid={grandchild} adopted, killed, reaped={done}" + ("" if done else " cleanup-incomplete"))
+              except ProcessLookupError:
+                  done = reap_poll(grandchild, 5)
+                  print(f"RESULT|subreaper|{'PASS' if done else 'FAIL'}|adoptee already gone pid={grandchild} reaped={done}")
+          else:
+              # Never adopted within bound: do not claim custody; guarded kill attempt on the recorded pid only if identity still matches a live descendant we created.
+              try:
+                  _, now_start = stat_ppid_start(grandchild)
+                  if now_start == g_start: os.kill(grandchild, 9)
+                  print(f"RESULT|subreaper|FAIL|adoption not observed within 5s pid={grandchild} (guarded kill attempted if identity matched)")
+              except Exception:
+                  print(f"RESULT|subreaper|FAIL|adoption not observed and grandchild gone pid={grandchild}")
+          PY
+
+          echo "----- A3 RESULTS ($A3_RUN_ID) -----"
+          cat "$RESULTS"
+          # Cleanup proof (in-body, pre-verdict): owned unit and slice must be gone/inactive after stop.
+          sudo -n systemctl stop "$UNIT" >/dev/null 2>&1 || true
+          if sudo -n systemctl show "$UNIT" -p ActiveState --value 2>/dev/null | grep -q '^active$'; then
+            record cleanup FAIL "unit $UNIT still active after stop"
+          else
+            record cleanup PASS "unit $UNIT inactive/absent after stop"
+          fi
+          # Slice cleanup verified in-body too (B118-05), before the verdict grep below.
+          sudo -n systemctl stop "$SLICE_UNIT" >/dev/null 2>&1 || true
+          sudo -n systemctl reset-failed "$SLICE_UNIT" >/dev/null 2>&1 || true
+          if sudo -n systemctl show "$SLICE_UNIT" -p ActiveState --value 2>/dev/null | grep -q '^active$'; then
+            record cleanup_slice FAIL "slice $SLICE_UNIT still active after stop"
+          else
+            record cleanup_slice PASS "slice $SLICE_UNIT inactive/absent after stop"
+          fi
+          cat "$RESULTS" 2>/dev/null || true
+          # Results-file guard (B122-01/B124-01): missing, empty, unreadable, zero-valid-record, or
+          # any malformed/non-conforming line results can never fall through to all-PASS; they are an
+          # explicit BLOCKED verdict with exit 1. Valid records must match the full producer format
+          # RESULT|<name>|<PASS|PARTIAL|FAIL|BLOCKED>|<detail>.
+          VALID_RECORDS=$(grep -Ec '^RESULT\|[^|]+\|(PASS|PARTIAL|FAIL|BLOCKED)\|' "$RESULTS" 2>/dev/null || true)
+          MALFORMED_RECORDS=$(grep -Ev '^RESULT\|[^|]+\|(PASS|PARTIAL|FAIL|BLOCKED)\|' "$RESULTS" 2>/dev/null | grep -c . || true)
+          if [ ! -s "$RESULTS" ] || [ "${VALID_RECORDS:-0}" -eq 0 ] || [ "${MALFORMED_RECORDS:-1}" -gt 0 ]; then
+            echo "A3 smoke verdict: BLOCKED (results file missing/empty/unreadable, zero valid RESULT records, or malformed records present)"
+            exit 1
+          fi
+          # Deterministic verdict (B120-01): FAIL and BLOCKED remain distinct; PARTIAL is gating
+          # except the single documented informational probe below. No fall-through to all-PASS.
+          # Exemption (exact name only): memory_max_writable_by_user PARTIAL merely records that the
+          # runner user cannot write memory.max in the root-owned scope directory, which is the
+          # expected/secure state (design S7.4/E13: scope dir root-owned 0755); it is informational.
+          if grep -q '|FAIL|' "$RESULTS"; then
+            echo "A3 smoke verdict: FAIL present (see RESULT lines)"
+            exit 1
+          elif grep -q '|BLOCKED|' "$RESULTS"; then
+            echo "A3 smoke verdict: BLOCKED present (see RESULT lines)"
+            exit 1
+          elif grep '|PARTIAL|' "$RESULTS" | grep -qv 'memory_max_writable_by_user'; then
+            echo "A3 smoke verdict: PARTIAL present (see RESULT lines)"
+            exit 1
+          fi
+          echo "A3 smoke verdict: all executed checks PASS"
+
+      - name: A3 evidence summary (always)
+        if: always()
+        run: |
+          {
+            echo "## A3 capability smoke evidence"
+            echo "- UTC: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "- Runner: ${{ runner.os }} ${{ runner.arch }}; kernel: $(uname -r 2>/dev/null)"
+            echo "- Run: ${{ github.run_id }} attempt ${{ github.run_attempt }} at ${{ github.sha }}"
+            echo "- Disposable resources: documind-a3-${{ github.run_id }}-${{ github.run_attempt }}.* (transient, this job only)"
+            echo "- See job log RESULT lines for per-capability PASS/PARTIAL/BLOCKED/FAIL/NOT RUN evidence."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "summary written (full RESULT lines are in the smoke step log)"
