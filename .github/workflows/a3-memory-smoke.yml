@@ -164,8 +164,10 @@ jobs:
           # 1-second scope tests assignment acceptance in isolation; rejection here cannot affect
           # the primary scope or any other check.
           if command -v systemd-run >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
-            timeout 10 sudo -n systemd-run --scope --unit="$OOMUNIT" -p MemoryOOMGroup=0 -- sleep 1 >/tmp/a3-oom.log 2>&1
-            rc=$?
+            # Guarded capture (B146-01): GitHub runs bash with -e, so an expected rejection exit
+            # must be captured via || rc=$? instead of terminating the step before rc is read.
+            rc=0
+            timeout 10 sudo -n systemd-run --scope --unit="$OOMUNIT" -p MemoryOOMGroup=0 -- sleep 1 >/tmp/a3-oom.log 2>&1 || rc=$?
             if [ $rc -eq 0 ]; then
               record oomgroup_assignment PASS "explicit -p MemoryOOMGroup=0 accepted on disposable scope $OOMUNIT"
             elif [ $rc -eq 124 ]; then
