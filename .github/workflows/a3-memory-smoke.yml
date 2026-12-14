@@ -51,6 +51,7 @@ jobs:
           RESULTS="$(mktemp)"
           UNIT="documind-a3-${A3_RUN_ID}.scope"
           SLICE_UNIT="documind-a3-${A3_RUN_ID}.slice"
+          OOMUNIT="documind-a3oom-${A3_RUN_ID}.scope"
           SCOPE_SLEEP_PID=""
           record() { echo "RESULT|$1|$2|$3" | tee -a "$RESULTS"; }
           cleanup() {
@@ -62,7 +63,9 @@ jobs:
             sudo -n systemctl reset-failed "$UNIT" >/dev/null 2>&1 || true
             sudo -n systemctl stop "$SLICE_UNIT" >/dev/null 2>&1 || true
             sudo -n systemctl reset-failed "$SLICE_UNIT" >/dev/null 2>&1 || true
-            echo "cleanup: attempted stop/reset-failed for $UNIT and $SLICE_UNIT only"
+            sudo -n systemctl stop "$OOMUNIT" >/dev/null 2>&1 || true
+            sudo -n systemctl reset-failed "$OOMUNIT" >/dev/null 2>&1 || true
+            echo "cleanup: attempted stop/reset-failed for $UNIT, $SLICE_UNIT and $OOMUNIT only"
           }
           trap cleanup EXIT
 
@@ -70,7 +73,7 @@ jobs:
           PREFLIGHT=failed
           if command -v systemd-run >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
             if timeout 15 sudo -n systemd-run --scope --unit="$UNIT" \
-                 -p MemoryMax=512M -p MemorySwapMax=0 -p MemoryOOMGroup=0 \
+                 -p MemoryMax=512M -p MemorySwapMax=0 \
                  -- sleep 5 >/tmp/a3-scope.log 2>&1 &
             then
               SCOPE_SLEEP_PID=$!
@@ -155,6 +158,27 @@ jobs:
             record slice_create BLOCKED "transient slice creation rejected: $(tail -n 2 /tmp/a3-slice.log | tr '\n' ' ')"
           fi
 
+          # --- MemoryOOMGroup assignment probe (separate, non-poisoning; B136). ---
+          # The primary scope above no longer assigns MemoryOOMGroup (systemd 255 systemd-run
+          # rejected it at parse time in Batch 135, poisoning the whole launch). This disposable
+          # 1-second scope tests assignment acceptance in isolation; rejection here cannot affect
+          # the primary scope or any other check.
+          if command -v systemd-run >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+            timeout 10 sudo -n systemd-run --scope --unit="$OOMUNIT" -p MemoryOOMGroup=0 -- sleep 1 >/tmp/a3-oom.log 2>&1
+            rc=$?
+            if [ $rc -eq 0 ]; then
+              record oomgroup_assignment PASS "explicit -p MemoryOOMGroup=0 accepted on disposable scope $OOMUNIT"
+            elif [ $rc -eq 124 ]; then
+              record oomgroup_assignment BLOCKED "assignment probe timed out (124)"
+            else
+              record oomgroup_assignment FAIL "assignment rejected rc=$rc: $(tail -n 2 /tmp/a3-oom.log | tr '\n' ' ')"
+            fi
+            sudo -n systemctl stop "$OOMUNIT" >/dev/null 2>&1 || true
+            sudo -n systemctl reset-failed "$OOMUNIT" >/dev/null 2>&1 || true
+          else
+            record oomgroup_assignment BLOCKED "systemd-run/sudo unavailable"
+          fi
+
           # --- fd 3 survival across boundaries (each recorded independently). ---
           fd_probe() { # $1 label, $2 command-prefix-words...
             label=$1; shift
@@ -162,10 +186,39 @@ jobs:
               [ "$out" = "A3FD3OK" ] && record "fd3_$label" PASS "token line received" || record "fd3_$label" FAIL "not received: $(tail -n 1 /tmp/a3-fd.log)"
           }
           fd_probe direct
-          if command -v setpriv >/dev/null 2>&1; then
-            fd_probe setpriv setpriv --reuid "$(id -u)" --regid "$(id -g)" --clear-groups
+          # setpriv tested only in the design's root-context path (root setpriv dropping to the
+          # runner uid/gid with --clear-groups, as the root scope-main does); the unprivileged
+          # variant cannot clear groups and is not probed (Batch 136 root cause).
+          if command -v setpriv >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+            fd_probe setpriv_root sudo -n setpriv --reuid "$(id -u)" --regid "$(id -g)" --clear-groups
           else
-            record fd3_setpriv BLOCKED "setpriv not found"
+            record fd3_setpriv_root BLOCKED "setpriv root-context unavailable (setpriv/sudo missing)"
+          fi
+          # fd3 attribution split (Batch 137): sudo-only vs systemd-only boundaries, each recorded
+          # independently; the combined chain probe below remains the design-path measurement.
+          if sudo -n true 2>/dev/null; then
+            fd_probe sudo_only sudo -n
+          else
+            record fd3_sudo_only BLOCKED "sudo unavailable"
+          fi
+          if ! command -v systemd-run >/dev/null 2>&1; then
+            record fd3_systemd_user BLOCKED "systemd-run not found"
+          elif timeout 5 systemd-run --user --scope -- true >/tmp/a3-userbus.log 2>&1; then
+            # User bus positively available (same runner identity/environment): run inheritance test,
+            # capturing exit code + diagnostics BEFORE any re-check (B140-01 timing-race fix).
+            out=$(exec 3< <(printf 'A3FD3OK\n'); timeout 10 systemd-run --user --scope bash -c 'read -r line <&3; printf "%s" "$line"' 2>/tmp/a3-fd-user.log); probe_rc=$?
+            if [ "$out" = "A3FD3OK" ]; then
+              record fd3_systemd_user PASS "token line received"
+            elif timeout 5 systemd-run --user --scope -- true >/tmp/a3-userbus2.log 2>&1; then
+              # Bus still available at re-check: genuine inheritance failure, original evidence kept.
+              record fd3_systemd_user FAIL "not received (user bus re-verified available): $(tail -n 1 /tmp/a3-fd-user.log)"
+            else
+              # Bus gone/ambiguous at re-check: failure cannot be attributed to inheritance -> BLOCKED.
+              record fd3_systemd_user BLOCKED "probe failed rc=$probe_rc and user-bus re-check failed rc=$?: $(tail -n 1 /tmp/a3-userbus2.log) (original probe: $(tail -n 1 /tmp/a3-fd-user.log))"
+            fi
+          else
+            # Bus unavailable, pre-check timed out (124), or ambiguous error: BLOCKED, never FAIL/PASS.
+            record fd3_systemd_user BLOCKED "systemd user bus unavailable rc=$?: $(tail -n 1 /tmp/a3-userbus.log)"
           fi
           if command -v systemd-run >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
             fd_probe systemd_run_sudo sudo -n systemd-run --scope
