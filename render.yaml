@@ -18,7 +18,6 @@ services:
     healthCheckPath: /ready
     # Render's SIGTERM-to-SIGKILL window (default 30, max 300). Must exceed the
     # Gunicorn graceful timeout (45 s), which must exceed the app drain (30 s).
-    maxShutdownDelaySeconds: 60
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.11
