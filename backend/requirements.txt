@@ -24,6 +24,7 @@ cryptography==50.0.2      # AES-GCM encryption of TOTP MFA secrets at rest (also
 PyJWT==2.15.1             # short-lived signed access tokens
 psycopg[binary]==3.3.9    # PostgreSQL/Neon driver (binary wheels, no system libs needed)
 psycopg-pool==3.3.3       # async connection pool for psycopg 3
+certifi==2026.11.20       # direct: CA bundle for Windows libpq verify-full (was transitive via httpx)
 email-validator==2.4.0    # normalized email validation (syntax only, no DNS lookup)
 
 # --- production server ---

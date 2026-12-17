@@ -260,6 +260,46 @@ def _load_migrate_script():
     return module
 
 
+def test_windows_event_loop_helper_selects_selector_policy(monkeypatch):
+    module = _load_migrate_script()
+    created = []
+    selected = []
+
+    class FakePolicy:
+        pass
+
+    def fake_factory():
+        policy = FakePolicy()
+        created.append(policy)
+        return policy
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(module.asyncio, "WindowsSelectorEventLoopPolicy", fake_factory)
+    monkeypatch.setattr(module.asyncio, "set_event_loop_policy", selected.append)
+
+    assert module._select_windows_event_loop() is True
+    assert selected == created
+    assert len(created) == 1
+
+
+def test_event_loop_helper_is_a_noop_on_linux(monkeypatch):
+    module = _load_migrate_script()
+    selected = []
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(module.asyncio, "set_event_loop_policy", selected.append)
+
+    assert module._select_windows_event_loop() is False
+    assert selected == []
+
+
+def test_event_loop_helper_tolerates_missing_windows_policy(monkeypatch):
+    module = _load_migrate_script()
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delattr(module.asyncio, "WindowsSelectorEventLoopPolicy", raising=True)
+
+    assert module._select_windows_event_loop() is False
+
+
 def test_migration_cli_exits_cleanly_on_a_malformed_direct_url(monkeypatch, capsys):
     module = _load_migrate_script()
     malformed = "postgresql://user:pass@[bad/db?sslmode=require"

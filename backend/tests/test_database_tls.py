@@ -4,8 +4,10 @@ All tests are offline. No connection is opened: pools are fakes and the migratio
 script wiring is checked from source. DSNs and credentials must never leak.
 """
 import asyncio
+import sys
 from pathlib import Path
 
+import certifi
 import psycopg_pool
 import pytest
 
@@ -16,6 +18,10 @@ from app.services.document_repo import PostgresDocumentRepository
 ROOT = Path(__file__).resolve().parents[1]
 POOLED = "postgresql://user:pass@ep-example-pooler.us-east-2.aws.neon.tech/documind"
 DIRECT = "postgresql://user:pass@ep-example.us-east-2.aws.neon.tech/documind"
+
+
+def _force_platform(monkeypatch, platform):
+    monkeypatch.setattr(sys, "platform", platform)
 
 
 def _fake_pool(monkeypatch):
@@ -39,12 +45,14 @@ def _fake_pool(monkeypatch):
 
 
 # --------------------------------------------------------------------------- kwargs
-def test_remote_require_is_upgraded_to_verify_full():
+def test_remote_require_is_upgraded_to_verify_full(monkeypatch):
+    _force_platform(monkeypatch, "linux")
     kwargs = database_tls_kwargs(f"{POOLED}?sslmode=require", is_production=True)
     assert kwargs == {"sslmode": "verify-full", "sslrootcert": "system"}
 
 
-def test_explicit_verify_full_is_kept():
+def test_explicit_verify_full_is_kept(monkeypatch):
+    _force_platform(monkeypatch, "linux")
     kwargs = database_tls_kwargs(f"{POOLED}?sslmode=verify-full", is_production=True)
     assert kwargs == {"sslmode": "verify-full", "sslrootcert": "system"}
 
@@ -55,6 +63,51 @@ def test_explicit_sslrootcert_is_preserved():
         is_production=True,
     )
     assert kwargs == {"sslmode": "verify-full", "sslrootcert": "/etc/ssl/ca.pem"}
+
+
+def test_windows_remote_uses_certifi_bundle(monkeypatch):
+    _force_platform(monkeypatch, "win32")
+    kwargs = database_tls_kwargs(f"{POOLED}?sslmode=require", is_production=True)
+    assert kwargs == {"sslmode": "verify-full", "sslrootcert": certifi.where()}
+    assert Path(certifi.where()).is_file()
+
+
+def test_windows_explicit_sslrootcert_is_preserved(monkeypatch):
+    _force_platform(monkeypatch, "win32")
+    kwargs = database_tls_kwargs(
+        f"{POOLED}?sslmode=require&sslrootcert=%2Fca.pem", is_production=True
+    )
+    assert kwargs == {"sslmode": "verify-full", "sslrootcert": "/ca.pem"}
+
+
+def test_windows_missing_certifi_falls_back_to_system(monkeypatch):
+    _force_platform(monkeypatch, "win32")
+    monkeypatch.setitem(sys.modules, "certifi", None)
+    kwargs = database_tls_kwargs(f"{POOLED}?sslmode=require", is_production=True)
+    assert kwargs == {"sslmode": "verify-full", "sslrootcert": "system"}
+
+
+def test_windows_loopback_keeps_no_tls(monkeypatch):
+    _force_platform(monkeypatch, "win32")
+    assert (
+        database_tls_kwargs(
+            "postgresql://user:pass@localhost:5432/documind?sslmode=disable",
+            is_production=False,
+        )
+        == {}
+    )
+
+
+def test_runtime_pool_kwargs_windows_uses_certifi(monkeypatch):
+    _force_platform(monkeypatch, "win32")
+    created = _fake_pool(monkeypatch)
+    repo = PostgresAuthRepository(
+        f"{POOLED}?sslmode=require", f"{DIRECT}?sslmode=require", is_production=True
+    )
+
+    asyncio.run(repo._get_pool())
+
+    assert created[0].kwargs["kwargs"]["sslrootcert"] == certifi.where()
 
 
 def test_local_development_keeps_no_tls():
@@ -82,6 +135,7 @@ def test_missing_sslmode_is_refused_without_echoing_the_dsn():
     [PostgresAuthRepository, PostgresDocumentRepository],
 )
 def test_runtime_pool_kwargs_force_verify_full(monkeypatch, repository):
+    _force_platform(monkeypatch, "linux")
     created = _fake_pool(monkeypatch)
     repo = repository(
         f"{POOLED}?sslmode=require", f"{DIRECT}?sslmode=require", is_production=True
@@ -126,10 +180,11 @@ def test_remote_sslmode_disable_and_duplicate_sslmode_are_refused_without_echoin
         assert dsn not in message
 
 
-def test_tls_kwargs_ignore_unrelated_dsn_params_and_refuse_loopback_in_production():
+def test_tls_kwargs_ignore_unrelated_dsn_params_and_refuse_loopback_in_production(monkeypatch):
     """Batch 3 G2 (Task 8): unrelated DSN params (e.g. Neon channel_binding)
     do not disturb the effective verify-full upgrade, and loopback without a
     supported sslmode is refused in production instead of silently downgrading."""
+    _force_platform(monkeypatch, "linux")
     kwargs = database_tls_kwargs(
         f"{POOLED}?sslmode=require&channel_binding=require", is_production=True
     )
@@ -147,3 +202,8 @@ def test_migration_script_uses_the_same_tls_policy():
     source = (ROOT / "scripts" / "migrate.py").read_text(encoding="utf-8")
     assert "database_tls_kwargs(dsn" in source
     assert "AsyncConnection.connect(" in source
+    main_block = source[source.index('if __name__ == "__main__":') :]
+    assert "_select_windows_event_loop()" in main_block
+    assert main_block.index("_select_windows_event_loop()") < main_block.index(
+        "asyncio.run(main())"
+    )

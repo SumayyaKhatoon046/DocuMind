@@ -38,6 +38,14 @@ from app.migrations import (  # noqa: E402
 )
 
 
+def _select_windows_event_loop() -> bool:
+    """psycopg async connect needs add_reader; the Windows Proactor loop lacks it."""
+    if sys.platform != "win32" or not hasattr(asyncio, "WindowsSelectorEventLoopPolicy"):
+        return False
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+    return True
+
+
 async def main() -> int:
     parser = argparse.ArgumentParser(description="Apply DocuMind database migrations safely")
     parser.add_argument("--apply", action="store_true", help="Apply pending migrations after showing the plan")
@@ -118,4 +126,5 @@ async def main() -> int:
 
 
 if __name__ == "__main__":
+    _select_windows_event_loop()
     raise SystemExit(asyncio.run(main()))
