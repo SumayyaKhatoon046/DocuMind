@@ -12,7 +12,6 @@ import asyncio
 import hashlib
 import ipaddress
 import logging
-import sys
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -187,9 +186,9 @@ def database_tls_kwargs(dsn: str, *, is_production: bool) -> dict[str, str]:
     * local development without TLS is preserved (returns an empty dict);
     * a remote DSN that says ``sslmode=require`` is upgraded to ``verify-full``;
     * an explicit ``sslrootcert`` is preserved;
-    * when no CA file is supplied, libpq's system trust store is used — except
-      on Windows, where bundled libpq cannot resolve ``system`` and the certifi
-      CA bundle is used explicitly when available (falling back to ``system``).
+    * when no CA file is supplied, the certifi CA bundle is used explicitly
+      when available (bundled libpq cannot reliably resolve ``system``),
+      falling back to ``system`` if certifi cannot be imported.
 
     The DSN is never logged or included in an error message.
     """
@@ -204,15 +203,13 @@ def database_tls_kwargs(dsn: str, *, is_production: bool) -> dict[str, str]:
     explicit_root = roots[-1].strip() if roots else ""
     if explicit_root:
         kwargs["sslrootcert"] = explicit_root
-    elif sys.platform == "win32":
+    else:
         try:
             import certifi
         except ImportError:  # keep the fail-closed system default
             kwargs["sslrootcert"] = "system"
         else:
             kwargs["sslrootcert"] = certifi.where()
-    else:
-        kwargs["sslrootcert"] = "system"
     return kwargs
 
 

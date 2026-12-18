@@ -48,13 +48,13 @@ def _fake_pool(monkeypatch):
 def test_remote_require_is_upgraded_to_verify_full(monkeypatch):
     _force_platform(monkeypatch, "linux")
     kwargs = database_tls_kwargs(f"{POOLED}?sslmode=require", is_production=True)
-    assert kwargs == {"sslmode": "verify-full", "sslrootcert": "system"}
+    assert kwargs == {"sslmode": "verify-full", "sslrootcert": certifi.where()}
 
 
 def test_explicit_verify_full_is_kept(monkeypatch):
     _force_platform(monkeypatch, "linux")
     kwargs = database_tls_kwargs(f"{POOLED}?sslmode=verify-full", is_production=True)
-    assert kwargs == {"sslmode": "verify-full", "sslrootcert": "system"}
+    assert kwargs == {"sslmode": "verify-full", "sslrootcert": certifi.where()}
 
 
 def test_explicit_sslrootcert_is_preserved():
@@ -85,6 +85,21 @@ def test_windows_missing_certifi_falls_back_to_system(monkeypatch):
     monkeypatch.setitem(sys.modules, "certifi", None)
     kwargs = database_tls_kwargs(f"{POOLED}?sslmode=require", is_production=True)
     assert kwargs == {"sslmode": "verify-full", "sslrootcert": "system"}
+
+
+def test_linux_missing_certifi_falls_back_to_system(monkeypatch):
+    _force_platform(monkeypatch, "linux")
+    monkeypatch.setitem(sys.modules, "certifi", None)
+    kwargs = database_tls_kwargs(f"{POOLED}?sslmode=require", is_production=True)
+    assert kwargs == {"sslmode": "verify-full", "sslrootcert": "system"}
+
+
+def test_linux_explicit_sslrootcert_is_preserved(monkeypatch):
+    _force_platform(monkeypatch, "linux")
+    kwargs = database_tls_kwargs(
+        f"{POOLED}?sslmode=require&sslrootcert=%2Fca.pem", is_production=True
+    )
+    assert kwargs == {"sslmode": "verify-full", "sslrootcert": "/ca.pem"}
 
 
 def test_windows_loopback_keeps_no_tls(monkeypatch):
@@ -146,7 +161,7 @@ def test_runtime_pool_kwargs_force_verify_full(monkeypatch, repository):
     kwargs = created[0].kwargs["kwargs"]
     assert created[0].kwargs["conninfo"] == f"{POOLED}?sslmode=require"
     assert kwargs["sslmode"] == "verify-full"
-    assert kwargs["sslrootcert"] == "system"
+    assert kwargs["sslrootcert"] == certifi.where()
     assert isinstance(kwargs["connect_timeout"], int)
 
 
@@ -188,7 +203,7 @@ def test_tls_kwargs_ignore_unrelated_dsn_params_and_refuse_loopback_in_productio
     kwargs = database_tls_kwargs(
         f"{POOLED}?sslmode=require&channel_binding=require", is_production=True
     )
-    assert kwargs == {"sslmode": "verify-full", "sslrootcert": "system"}
+    assert kwargs == {"sslmode": "verify-full", "sslrootcert": certifi.where()}
 
     with pytest.raises(MigrationError):
         database_tls_kwargs(
