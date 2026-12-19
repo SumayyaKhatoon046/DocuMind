@@ -192,23 +192,90 @@ def _chunk_paragraphs(chunk: dict) -> int | None:
     return None if index is None else int(index) + 1
 
 
+# Words that may immediately precede a cited filename in natural prose
+# ("based on annual report.pdf", "in annual report.pdf", "the annual report.pdf").
+_CITATION_INTRO_WORDS = {"the", "a", "an", "in", "from", "see", "per", "via", "on", "document", "file"}
+_CITATION_INTRO_PHRASES = {("based", "on"), ("according", "to")}
+_TOKEN_DELIMITERS = set("\"'“”‘’([{<>:;,\n")
+
+
+def _is_citation_token_start(answer: str, start: int) -> bool:
+    """True when a filename match at ``start`` begins a citation token.
+
+    The match must not be the suffix of a longer fabricated filename: scan
+    backwards over filename characters and require that what precedes the
+    match is a delimiter (quote/paren/boundary), a sentence boundary, or a
+    citation-introducer word/phrase -- anything else means the preceding
+    words are part of the cited name itself (e.g. "secret annual report.pdf").
+    """
+    token_start = start
+    while token_start > 0:
+        ch = answer[token_start - 1]
+        if ch in _TOKEN_DELIMITERS:
+            break
+        if ch == "." and token_start < len(answer) and answer[token_start].isspace():
+            break  # sentence/abbreviation boundary just before the match
+        if ch.isalnum() or ch in " ._-()&'":
+            token_start -= 1
+            continue
+        break
+    prefix_words = answer[token_start:start].casefold().split()
+    if not prefix_words:
+        return True
+    if len(prefix_words) >= 2 and tuple(prefix_words[-2:]) in _CITATION_INTRO_PHRASES:
+        return True
+    return prefix_words[-1] in _CITATION_INTRO_WORDS
+
+
 def citation_problems(answer: str, chunks: list[dict]) -> set[str]:
     """Return the set of citation problems found in ``answer`` (empty when it is clean).
 
     Only references to the *retrieved* context are accepted, so a document name, ID, page or
     paragraph that belongs to another user/session (or does not exist) is rejected. An answer
     with no citation-like references has no problems: citations are never required, only
-    validated when present.
+    validated when present. Complete retrieved filenames (including names with spaces) are
+    matched first and masked before unknown-name detection.
     """
     known_names = {str(c["filename"]).strip().casefold() for c in chunks}
     known_ids = {str(c["document_id"]).casefold() for c in chunks}
     problems: set[str] = set()
 
+    # Complete retrieved filenames first (longest first): a filename with
+    # spaces must be recognized as a whole, not by its trailing token, which
+    # the regexes below cannot capture. Matched spans are masked out so the
+    # fallback unknown-name detection never re-reads part of a known name.
     cited_names: set[str] = set()
+    claimed: list[tuple[int, int]] = []
+    known_originals = sorted(
+        {name for name in (str(c["filename"]).strip() for c in chunks) if name},
+        key=len,
+        reverse=True,
+    )
+    for known in known_originals:
+        for match in re.finditer(re.escape(known), answer, re.IGNORECASE):
+            start, end = match.span()
+            if start > 0 and (answer[start - 1].isalnum() or answer[start - 1] in "._-"):
+                continue
+            if end < len(answer) and (answer[end].isalnum() or answer[end] == "_"):
+                continue
+            if any(start < claimed_end and claimed_start < end for claimed_start, claimed_end in claimed):
+                continue
+            if not _is_citation_token_start(answer, start):
+                continue
+            claimed.append((start, end))
+            cited_names.add(known.casefold())
+    masked = list(answer)
+    for start, end in claimed:
+        masked[start:end] = [" "] * (end - start)
+    search_text = "".join(masked)
+
+    # Fallback detection must apply the same token boundary: a match that is
+    # only the trailing token of a longer fabricated name (e.g. "secret
+    # report.pdf" for retrieved "report.pdf") is not a valid citation.
     for pattern in (_QUOTED_FILENAME, _BARE_FILENAME):
-        for match in pattern.finditer(answer):
+        for match in pattern.finditer(search_text):
             name = _clean_name(match.group(1))
-            if name in known_names:
+            if name in known_names and _is_citation_token_start(search_text, match.start(1)):
                 cited_names.add(name)
             else:
                 problems.add("unknown document name")

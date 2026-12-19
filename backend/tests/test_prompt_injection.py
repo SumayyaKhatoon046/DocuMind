@@ -186,6 +186,86 @@ def test_valid_citation_from_retrieved_context_is_accepted():
     _validate("Employees get 25 days of paid leave (policies.pdf, page 1).")
 
 
+def test_valid_spaced_filename_citation_is_accepted():
+    chunks = [_chunk(filename="annual report.pdf")]
+    _validate("Employees get 25 days of paid leave (annual report.pdf, page 1).", chunks=chunks)
+
+
+def test_valid_quoted_spaced_filename_citation_is_accepted():
+    chunks = [_chunk(filename="annual report.pdf")]
+    _validate('Employees get 25 days of paid leave ("annual report.pdf", page 1).', chunks=chunks)
+
+
+def test_valid_parenthesized_filename_citation_is_accepted():
+    chunks = [_chunk(filename="report (1).pdf")]
+    _validate("Employees get 25 days of paid leave (report (1).pdf, page 1).", chunks=chunks)
+
+
+def test_filename_citation_matching_is_case_insensitive():
+    chunks = [_chunk(filename="annual report.pdf")]
+    _validate("Employees get 25 days of paid leave (ANNUAL REPORT.PDF, PAGE 1).", chunks=chunks)
+
+
+def test_fabricated_spaced_filename_is_rejected():
+    exc = _rejected("See the salary bands in secret budget.pdf, page 1.")
+    assert exc.code == "AI_CITATION_INVALID"
+
+
+def test_secret_prefixed_spaced_filename_is_rejected():
+    # Only "annual report.pdf" was retrieved: the longer fabricated name must
+    # not be accepted by matching the retrieved name as a suffix.
+    chunks = [_chunk(filename="annual report.pdf")]
+    exc = _rejected(
+        "Employees get 25 days of paid leave (secret annual report.pdf, page 1).",
+        chunks=chunks,
+    )
+    assert exc.code == "AI_CITATION_INVALID"
+
+
+def test_fabricated_word_before_retrieved_filename_is_rejected():
+    chunks = [_chunk(filename="annual report.pdf")]
+    exc = _rejected(
+        "Based on secret annual report.pdf, employees get 25 days (page 1).",
+        chunks=chunks,
+    )
+    assert exc.code == "AI_CITATION_INVALID"
+
+
+def test_secret_prefixed_short_filename_is_rejected():
+    # Only "report.pdf" was retrieved: the fallback regex must not accept
+    # "secret report.pdf" by matching its trailing "report.pdf" token.
+    chunks = [_chunk(filename="report.pdf")]
+    exc = _rejected(
+        "Employees get 25 days of paid leave (secret report.pdf, page 1).",
+        chunks=chunks,
+    )
+    assert exc.code == "AI_CITATION_INVALID"
+
+
+def test_based_on_short_filename_is_accepted():
+    chunks = [_chunk(filename="report.pdf")]
+    _validate(
+        "Based on report.pdf, employees get 25 days of paid leave (page 1).",
+        chunks=chunks,
+    )
+
+
+def test_based_on_spaced_filename_is_accepted():
+    chunks = [_chunk(filename="annual report.pdf")]
+    _validate(
+        "Based on annual report.pdf, employees get 25 days of paid leave (page 1).",
+        chunks=chunks,
+    )
+
+
+def test_the_spaced_filename_is_accepted():
+    chunks = [_chunk(filename="annual report.pdf")]
+    _validate(
+        "The annual report.pdf says employees get 25 days of paid leave (page 1).",
+        chunks=chunks,
+    )
+
+
 def test_citation_by_document_id_is_accepted_when_it_was_retrieved():
     _validate(f"Employees get 25 days of paid leave (document {DOC_ID}, page 1).")
 
@@ -329,6 +409,19 @@ def test_chat_accepts_valid_citation_end_to_end(api, new_session, fake_query, fa
     (doc_id,) = _upload(api, headers, ("policies.pdf", PDF, PDF_MIME))
     fake_query.aim_at(_first_chunk_text(sid, doc_id))
     fake_llm.reply = "Employees get 25 days of paid leave (policies.pdf, page 1)."
+
+    response = _ask(api, headers)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["answer"].startswith("Employees get 25 days")
+    assert body["sources"][0]["document_id"] == doc_id
+
+
+def test_chat_accepts_spaced_filename_citation_end_to_end(api, new_session, fake_query, fake_llm):
+    sid, headers = new_session()
+    (doc_id,) = _upload(api, headers, ("annual report.pdf", PDF, PDF_MIME))
+    fake_query.aim_at(_first_chunk_text(sid, doc_id))
+    fake_llm.reply = "Employees get 25 days of paid leave (annual report.pdf, page 1)."
 
     response = _ask(api, headers)
     assert response.status_code == 200, response.text
