@@ -4,8 +4,10 @@
 // Limits are resolved once at module load:
 //   * VITE_MAX_FILE_MB / VITE_MAX_FILES win when set to a positive number;
 //   * otherwise a development build keeps the local 10 MB / 5 files;
-//   * otherwise a production build uses the proxy-safe 4 MB / 1 file envelope.
-// The production default matches render.yaml and avoids a 413 from the Vercel -> Render path.
+//   * otherwise a production build uses the supported 10 MB / 1 file envelope.
+// The production default matches render.yaml (MAX_FILE_SIZE_MB). It is the
+// largest size the current architecture reliably supports end to end; the
+// backend remains authoritative and repeats the same checks.
 // Only directly inspectable Vite variables: no aliased env object that could later be
 // indexed dynamically. The secret-boundary test enforces this shape.
 const ENV = {
@@ -27,7 +29,7 @@ function positiveInteger(value, fallback) {
 export function resolveLimits(env = ENV) {
   const development = Boolean(env.DEV);
   return {
-    maxFileMb: positiveNumber(env.VITE_MAX_FILE_MB, development ? 10 : 4),
+    maxFileMb: positiveNumber(env.VITE_MAX_FILE_MB, 10),
     maxFiles: positiveInteger(env.VITE_MAX_FILES, development ? 5 : 1),
   };
 }

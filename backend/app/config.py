@@ -70,9 +70,10 @@ class Settings(BaseSettings):
     chunk_overlap: int = 200
 
     # --- Phase 2: upload limits ---
-    # Local development defaults. The free production stack (Vercel -> Render) must use the
-    # proxy-safe envelope: MAX_FILE_SIZE_MB=4 and MAX_FILES_PER_UPLOAD=1 (see render.yaml).
-    # A larger value may be rejected by the proxy with 413 before the request reaches us.
+    # Local development defaults. The free production stack (Vercel -> Render) uses the
+    # supported envelope: MAX_FILE_SIZE_MB=10 and MAX_FILES_PER_UPLOAD=1 (see render.yaml).
+    # Larger values may be rejected by the proxy with 413 before the request reaches us and
+    # must be verified on the deployed path before being raised.
     max_file_size_mb: float = 10
     max_files_per_upload: int = 5
     max_documents_per_session: int = 20

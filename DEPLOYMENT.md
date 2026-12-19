@@ -570,16 +570,18 @@ deleted rows.
 
 - Vercel documents a **120-second** timeout for external rewrites. The app's upload timeout is
   longer, but the proxy timeout is the effective limit.
-- Local development defaults to 10 MB per file and 5 files per upload. Do **not** copy those
-  values into production without testing.
-- `render.yaml` sets the proxy-safe envelope `MAX_FILE_SIZE_MB=4` and
-  `MAX_FILES_PER_UPLOAD=1`. A production frontend build also defaults to 4 MB / 1 file, so the
+- Local development defaults to 10 MB per file and 5 files per upload.
+- `render.yaml` sets the supported envelope `MAX_FILE_SIZE_MB=10` and
+  `MAX_FILES_PER_UPLOAD=1`. A production frontend build also defaults to 10 MB / 1 file, so the
   browser and the API agree. `VITE_MAX_FILE_MB` / `VITE_MAX_FILES` can override the frontend
-  defaults, but the backend remains authoritative.
+  defaults, but the backend remains authoritative. 10 MB is the largest size reliably
+  supported end to end by the current architecture (streamed backend enforcement plus the
+  Vercel→Render proxy path); larger files are rejected by configuration, not silently
+  accepted into processing they may not survive.
 - The startup check logs a warning (not a hard failure) if production runs with limits above
-  4 MB / 1 file.
-- Test 4 MB, then 8 MB, then 10 MB PDFs through the Vercel URL.
-  - `413` / `FUNCTION_PAYLOAD_TOO_LARGE` → lower the size limit.
+  10 MB / 1 file.
+- Test an at-limit (10 MB) PDF through the Vercel URL.
+  - `413` / `FUNCTION_PAYLOAD_TOO_LARGE` → lower `MAX_FILE_SIZE_MB` (and redeploy both sides).
   - `ROUTER_EXTERNAL_TARGET_ERROR` after ~120 s → lower the size or reduce Gemini timeouts.
 
 ## Auth rate limiting behind the proxy

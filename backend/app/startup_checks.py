@@ -205,12 +205,12 @@ def find_production_warnings(settings: Settings) -> list[str]:
             "set REFRESH_COOKIE_PATH=/api/auth or the browser will not send the refresh cookie "
             "back and users will be logged out after the 15-minute access token expires."
         )
-    if settings.max_file_size_mb > 4 or settings.max_files_per_upload > 1:
+    if settings.max_file_size_mb > 10 or settings.max_files_per_upload > 1:
         warnings.append(
             f"Upload limits are {settings.max_file_size_mb:g} MB per file and "
             f"{settings.max_files_per_upload} file(s) per upload. The Vercel -> Render proxy "
             "may reject larger requests with 413 before they reach the API. Set "
-            "MAX_FILE_SIZE_MB=4 and MAX_FILES_PER_UPLOAD=1 unless you have verified the "
+            "MAX_FILE_SIZE_MB=10 and MAX_FILES_PER_UPLOAD=1 unless you have verified the "
             "deployed upload path."
         )
     return warnings

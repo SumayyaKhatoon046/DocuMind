@@ -1,45 +1,18 @@
-import { RefreshCw } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext.jsx";
-import AccountPanel from "../components/AccountPanel.jsx";
 import ChatPanel from "../components/ChatPanel.jsx";
 import DocumentList from "../components/DocumentList.jsx";
 import Logo from "../components/Logo.jsx";
 import LogoutButton from "../components/LogoutButton.jsx";
-import StatusRow from "../components/StatusRow.jsx";
 import UploadDropzone from "../components/UploadDropzone.jsx";
 import WakingBanner from "../components/WakingBanner.jsx";
 import useDocuments from "../hooks/useDocuments.js";
-import useHealth from "../hooks/useHealth.js";
-import useSession from "../hooks/useSession.js";
-import { API_BASE_URL } from "../services/api.js";
-import { recheck } from "../utils/recheck.js";
-
-const INTEGRITY_TEXT = {
-  configured: { value: "Signing key configured", tone: "ok" },
-  key_missing: {
-    value: "INDEX_SIGNING_KEY is missing",
-    tone: "warn",
-    hint: "Set it in backend/.env (see README). Needed to upload documents and ask questions.",
-  },
-  key_invalid: {
-    value: "INDEX_SIGNING_KEY is a placeholder or too short",
-    tone: "warn",
-    hint: "Generate a real key (see README) and restart the backend.",
-  },
-};
 
 const cardShadow = "shadow-[0_24px_70px_-32px_rgba(0,0,0,0.85)]";
 
 export default function ChatPage() {
   const { user } = useAuth();
-  const { status, data, error, check } = useHealth();
-  const sessionId = useSession();
   const docs = useDocuments();
-  const onRecheck = () =>
-    recheck({ check, refresh: docs.refresh, hasListError: () => Boolean(docs.listError) });
-
-  const integrity = data ? INTEGRITY_TEXT[data.index_integrity] ?? INTEGRITY_TEXT.key_invalid : null;
 
   return (
     <main id="main-content" tabIndex={-1} className="chat-dark">
@@ -67,6 +40,12 @@ export default function ChatPage() {
                 <span className="break-all font-medium text-home-text">{user.email}</span>
               </p>
             )}
+            <Link
+              to="/account"
+              className="rounded-lg border border-home-border bg-transparent px-4 py-2 text-sm font-semibold text-home-text transition-colors hover:border-gold hover:bg-elevated hover:text-gold"
+            >
+              Account
+            </Link>
             <LogoutButton className="rounded-lg! border-home-border! bg-transparent! px-4! py-2! text-sm! font-semibold! text-home-text! hover:border-gold! hover:bg-elevated! hover:text-gold!" />
           </div>
         </header>
@@ -127,54 +106,6 @@ export default function ChatPage() {
           <ChatPanel documents={docs.documents} documentsLoading={docs.loading} />
         </div>
 
-        <section
-          aria-labelledby="status-title"
-          className="mt-8 rounded-2xl border border-home-border/60 bg-surface/40 px-5 py-4 sm:px-6"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2
-              id="status-title"
-              className="text-xs font-semibold uppercase tracking-[0.18em] text-home-muted"
-            >
-              System status
-            </h2>
-            <button
-              type="button"
-              onClick={onRecheck}
-              className="inline-flex items-center gap-2 rounded-lg border border-home-border px-3 py-1.5 text-sm font-medium text-home-text transition-colors hover:border-gold hover:bg-elevated hover:text-gold"
-            >
-              <RefreshCw className="h-4 w-4" aria-hidden="true" />
-              Check again
-            </button>
-          </div>
-
-          <div className="mt-3 grid gap-x-8 sm:grid-cols-2">
-            {status === "loading" && <StatusRow tone="loading" label="Backend" value="Checking…" />}
-            {status === "error" && (
-              <StatusRow tone="error" label="Backend" value="Not connected" hint={error} />
-            )}
-            {status === "ok" && (
-              <>
-                <StatusRow label="Backend" value={`Connected, version ${data.version}`} />
-                <StatusRow
-                  label="Index integrity"
-                  value={integrity.value}
-                  tone={integrity.tone}
-                  hint={integrity.hint}
-                />
-              </>
-            )}
-            <StatusRow
-              tone={API_BASE_URL ? "ok" : "error"}
-              label="API address"
-              value={API_BASE_URL || "Not set"}
-              hint={API_BASE_URL ? undefined : "Set VITE_API_BASE_URL on the frontend host, then redeploy."}
-            />
-            <StatusRow tone="ok" label="Your session ID" value={sessionId} />
-          </div>
-        </section>
-
-        <AccountPanel />
       </div>
     </main>
   );

@@ -53,6 +53,7 @@ export default function Navbar() {
         <div className="hidden items-center gap-3 md:flex">
           {authed ? (
             <>
+              <Link to="/account" className={ghostBtn}>Account</Link>
               <Link to="/chat" className={goldBtn}>Open Chat</Link>
               <LogoutButton
                 className="!rounded-lg !border-[#31534B] !text-[#F7F4EC] !px-4 !py-2 !text-sm hover:!border-[#E8C982] hover:!text-[#E8C982] hover:!bg-transparent"
@@ -105,6 +106,7 @@ export default function Navbar() {
           <div className="mt-4 flex flex-col gap-2">
             {authed ? (
               <>
+                <Link to="/account" onClick={() => setOpen(false)} className={`${ghostBtn} w-full`}>Account</Link>
                 <Link to="/chat" onClick={() => setOpen(false)} className={`${goldBtn} w-full`}>Open Chat</Link>
                 <LogoutButton className="!w-full !justify-center !rounded-lg !border-[#31534B] !text-[#F7F4EC] hover:!border-[#E8C982] hover:!text-[#E8C982] hover:!bg-transparent">Log out</LogoutButton>
               </>

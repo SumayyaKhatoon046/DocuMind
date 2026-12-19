@@ -83,6 +83,37 @@ def test_stream_to_disk_ok(tmp_path):
     assert dest.read_bytes() == data
 
 
+def test_default_upload_limit_is_10mb_and_configurable():
+    from app.config import Settings
+
+    settings = Settings(_env_file=None)
+    assert settings.max_file_size_mb == 10
+    assert settings.max_file_size_bytes == 10 * 1024 * 1024
+    raised = Settings(_env_file=None, max_file_size_mb=12)
+    assert raised.max_file_size_bytes == 12 * 1024 * 1024
+
+
+def test_upload_size_warning_threshold_is_the_supported_ceiling():
+    from app.config import Settings
+    from app.startup_checks import find_production_warnings
+
+    def warns(**overrides):
+        values = {
+            "app_env": "production",
+            "storage_backend": "r2",
+            "refresh_cookie_path": "/api/auth",
+        }
+        values.update(overrides)
+        return any(
+            "Upload limits are" in warning
+            for warning in find_production_warnings(Settings(_env_file=None, **values))
+        )
+
+    assert not warns(max_file_size_mb=10, max_files_per_upload=1)
+    assert warns(max_file_size_mb=11, max_files_per_upload=1)
+    assert warns(max_file_size_mb=10, max_files_per_upload=2)
+
+
 def _structure(kind, path, **over):
     args = dict(max_pdf_pages=50, docx_max_entries=1000, docx_max_uncompressed_bytes=100 * 1024 * 1024, docx_max_ratio=100)
     args.update(over)

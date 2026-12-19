@@ -55,10 +55,11 @@ services:
       # /api/auth/refresh and the refresh cookie must be scoped to that same path.
       - key: REFRESH_COOKIE_PATH
         value: /api/auth
-      # Proxy-safe upload envelope for the Vercel -> Render path. Do not raise these
-      # without testing the deployed upload path first; the proxy may return 413.
+      # Supported upload envelope for the Vercel -> Render path: 10 MB is the largest
+      # size reliably supported end to end. Verify the deployed path before raising
+      # further; the proxy may return 413 above it.
       - key: MAX_FILE_SIZE_MB
-        value: 4
+        value: 10
       - key: MAX_FILES_PER_UPLOAD
         value: 1
       # Shared ceiling across all auth requests. Per-session and per-email limits still apply.

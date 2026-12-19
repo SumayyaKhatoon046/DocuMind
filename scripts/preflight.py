@@ -188,7 +188,7 @@ expected_values = {
     "STORAGE_BACKEND": "r2",
     "STORAGE_DIR": "/tmp/documind",
     "REFRESH_COOKIE_PATH": "/api/auth",
-    "MAX_FILE_SIZE_MB": "4",
+    "MAX_FILE_SIZE_MB": "10",
     "MAX_FILES_PER_UPLOAD": "1",
     "AUTH_GLOBAL_RATE_LIMIT_PER_MINUTE": "300",
     "FORWARDED_ALLOW_IPS": "127.0.0.1",

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { postLoginRedirect, protectedRouteDecision } from "../src/protectedRoute.js";
 import { submitLogin } from "../src/auth/formFlows.js";
@@ -32,4 +33,31 @@ test("submitLogin default fallback redirect is /chat; preserved `from`", async (
 test("loading while initial refresh; render when authenticated", () => {
   assert.equal(protectedRouteDecision({ loading: true, isAuthenticated: true, location: {} }).kind, "loading");
   assert.equal(protectedRouteDecision({ loading: false, isAuthenticated: true, location: {} }).kind, "render");
+});
+
+test("protected /account redirects to /login then returns to /account", () => {
+  const loc = { pathname: "/account", search: "", hash: "" };
+  const d = protectedRouteDecision({ loading: false, isAuthenticated: false, location: loc });
+  assert.equal(d.kind, "redirect");
+  assert.deepEqual(d.to, { pathname: "/login" });
+  assert.deepEqual(d.state, { from: { pathname: "/account", search: "", hash: "" } });
+  assert.equal(postLoginRedirect(d.state, "/chat"), "/account");
+  assert.equal(
+    protectedRouteDecision({ loading: false, isAuthenticated: true, location: loc }).kind,
+    "render"
+  );
+});
+
+test("account settings live on their own page, not inside /chat", () => {
+  const app = readFileSync(new URL("../src/App.jsx", import.meta.url), "utf8");
+  assert.match(app, /path="\/account"/);
+  assert.match(app, /<AccountPage \/>/);
+
+  const chat = readFileSync(new URL("../src/pages/ChatPage.jsx", import.meta.url), "utf8");
+  assert.doesNotMatch(chat, /AccountPanel/);
+  assert.doesNotMatch(chat, /System status/);
+  assert.match(chat, /to="\/account"/);
+
+  const account = readFileSync(new URL("../src/pages/AccountPage.jsx", import.meta.url), "utf8");
+  assert.match(account, /<AccountPanel \/>/);
 });
