@@ -11,7 +11,7 @@
 | Layer | Service | Notes |
 |---|---|---|
 | Backend | Render web service (Free plan) | Sleeps after ~15 minutes idle; cold start can take about a minute. Exactly one worker. |
-| Frontend | Vercel Free | Static Vite build; the `/api/*` rewrite is generated from `RENDER_BACKEND_URL`. Vercel's docs confirm `.mjs` programmatic configuration and the named `config` export; actual platform consumption still requires deployment verification. |
+| Frontend | Vercel Free | Static Vite build; the `/api/*` rewrite destination is pinned in `frontend/vercel.json` to the Render origin. |
 | Database | Neon PostgreSQL | Autosuspends when idle; accounts, sessions and document ownership survive Render restarts. |
 | Email | Resend (or SMTP on an allowed port) | Verified domain required for arbitrary recipients. |
 | AI | Gemini | Embeddings and answer generation; no key in the frontend. |
@@ -180,37 +180,34 @@ Configure these in the Vercel project (Root Directory: `frontend`).
 | Name | Required | Secret | Purpose |
 |---|---:|---:|---|
 | `VITE_API_BASE_URL` | yes | no | Must be exactly `/api` in production. Baked into the browser bundle and enforced by `frontend/build-env.mjs`. |
-| `RENDER_BACKEND_URL` | yes | no | Render HTTPS **origin only** (no path). Read at build time by `frontend/vercel.ts`; never shipped to the browser. |
+| `RENDER_BACKEND_URL` | no | no | Not used by the static `frontend/vercel.json` (destination pinned there); safe to leave unset. |
 | `NODE_VERSION` | no | no | Only if Vercel's default Node does not satisfy `^20.19.0 || >=22.12.0`. |
 | `VITE_MAX_FILE_MB` | no | no | Client-side display/early validation only; the backend enforces the real limit. |
 | `VITE_MAX_FILES` | no | no | Same as above. |
 
-`VITE_API_BASE_URL` and `RENDER_BACKEND_URL` are used at **build time**; changing either
+`VITE_API_BASE_URL` is used at **build time**; changing it
 requires a new Vercel deployment.
 
 - `VITE_API_BASE_URL` must be exactly `/api` (a trailing slash is normalized). A Vercel build
   fails early if it is missing or is a full backend URL, because the browser bundle would
   either have no API address or would break the same-origin cookie flow.
-- `RENDER_BACKEND_URL` must be the Render origin only, with `https://` and no path. A Vercel
-  build fails early if it is missing, not HTTPS, or still contains a placeholder.
+- The `/api` rewrite destination is pinned in `frontend/vercel.json`; changing the Render
+  host means editing that file and redeploying. No `RENDER_BACKEND_URL` variable is needed.
 - The rewrite keeps browser requests same-origin under `/api`, so the `HttpOnly` refresh
   cookie stays first-party. The backend must use `REFRESH_COOKIE_PATH=/api/auth`.
 
 ### Vercel configuration mechanism (verified against official docs)
 
-The repository keeps one programmatic configuration entry point at `frontend/vercel.ts` —
-Vercel's supported programmatic configuration filename (the static alternative is
-`vercel.json`; exactly one project configuration file is allowed) — and deliberately has
-no `vercel.json`. All logic lives in `frontend/vercel.config.mjs` (plain JavaScript,
-unit-tested directly), which `vercel.ts` imports and re-exports as
-`export const config = buildConfig()`. An earlier revision incorrectly assumed
-`vercel.mjs` itself was a recognised configuration filename; that file no longer exists —
-`vercel.config.mjs` is a logic module, not a configuration filename.
+The repository keeps one static configuration file at `frontend/vercel.json` —
+Vercel's supported static configuration filename (exactly one project
+configuration file is allowed) — and deliberately has no `vercel.ts`. Dashboard
+environment variables are not reliably available while Vercel evaluates dynamic
+configuration, so the `/api/*` rewrite destination (the public Render origin) is
+pinned in `vercel.json` instead of being generated from `RENDER_BACKEND_URL` at
+load time. `frontend/vercel.config.mjs` is retained only as a pure, unit-tested
+logic module; it is not a configuration filename and Vercel does not load it.
 
-`@vercel/config` is optional: the docs describe it as the source of types and helpers. The
-current plain-JavaScript logic module imports nothing, so no dependency is required.
-
-The project Root Directory must be `frontend` (where `vercel.ts`, `package.json` and the
+The project Root Directory must be `frontend` (where `vercel.json`, `package.json` and the
 Vite app live). That is a Vercel dashboard setting and must be confirmed there before
 deploying. Actual platform behavior is still confirmed only by a real deployment.
 
@@ -421,25 +418,26 @@ Render Free limitations:
 ## Vercel deployment
 
 1. Create a Vercel project with **Root Directory** `frontend`.
-2. Framework preset: Vite. Install, build and output are pinned in the returned
-   config (`npm ci`, `npm run build`, `dist`, defined in `frontend/vercel.config.mjs`
-   and re-exported by `frontend/vercel.ts`) — leave dashboard command overrides
-   unset (or set identically) so the file and dashboard cannot diverge.
+2. Framework preset: Vite. Install, build and output are pinned in the static
+   config (`npm ci`, `npm run build`, `dist`, defined in `frontend/vercel.json`)
+   — leave dashboard command overrides unset (or set identically) so the file
+   and dashboard cannot diverge.
 3. Set `VITE_API_BASE_URL=/api` for Production (and Preview if you test preview URLs).
-4. Set `RENDER_BACKEND_URL=https://<render-service-host>` for Production (and Preview).
-   Use the Render origin only, for example `https://documind-api-abc1.onrender.com`.
-   `frontend/vercel.ts` reads it and generates the `/api/*` rewrite at build time.
-5. Deploy. If `RENDER_BACKEND_URL` is missing/invalid or `VITE_API_BASE_URL` is not `/api`,
-   the build fails with a clear message instead of publishing a broken site.
+4. Confirm the `/api/*` rewrite destination in `frontend/vercel.json` is the
+   deployed Render origin (`https://documind-api-2bfz.onrender.com`); edit that
+   file and redeploy if the Render host changes. No `RENDER_BACKEND_URL`
+   variable is needed.
+5. Deploy. If `VITE_API_BASE_URL` is not `/api`, the build fails with a clear
+   message instead of publishing a broken site.
 6. Test `https://<vercel-domain>/api/health`. It must return the backend health JSON.
-7. The SPA fallback (`/(.*)` -> `/index.html`) is generated after the `/api` rewrite; keep that
-   order when changing `vercel.config.mjs`.
-8. If you use Preview deployments, add each preview origin to `ALLOWED_ORIGINS` and set both
-   Vercel variables for the Preview environment, or auth will fail there.
+7. The SPA fallback (`/(.*)` -> `/index.html`) comes after the `/api` rewrite; keep that
+   order when changing `vercel.json`.
+8. If you use Preview deployments, add each preview origin to `ALLOWED_ORIGINS` and set
+   `VITE_API_BASE_URL=/api` for the Preview environment, or auth will fail there.
 
 ### Frontend security headers
 
-`frontend/vercel.ts` also emits response headers for every path:
+`frontend/vercel.json` also emits response headers for every path:
 
 - `Content-Security-Policy` restricts scripts/styles/images/fonts/connections to the same
   origin. `style-src` includes `'unsafe-inline'` because React components use inline style
@@ -448,26 +446,26 @@ Render Free limitations:
 - `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
   `Referrer-Policy: strict-origin-when-cross-origin`, and a restrictive
   `Permissions-Policy`.
-- `Strict-Transport-Security` is emitted only when `VERCEL_ENV=production`. It deliberately
+- `Strict-Transport-Security: max-age=31536000` is emitted for every path (the static
+  config cannot condition it on the deployment environment). It deliberately
   omits `includeSubDomains`; add that only after every related subdomain is verified to serve
   HTTPS.
 
-There must be **one** Vercel configuration file. `frontend/vercel.ts` is the source of truth;
-do not add a static `vercel.json` next to it. It would conflict with the programmatic config.
+There must be **one** Vercel configuration file. `frontend/vercel.json` is the source of truth;
+do not add a `vercel.ts` next to it. It would conflict with the static config.
 
 ### Once Render gives you the URL
 
 The Render host name only exists after the first deploy. Then do these four things:
 
-1. Vercel → Project → Settings → Environment Variables → Production (and Preview if used):
-   `RENDER_BACKEND_URL=https://<render-service-host>`.
+1. Confirm `frontend/vercel.json` pins `/api/*` to `https://<render-service-host>`
+   (edit that file if the host changed).
 2. Vercel: `VITE_API_BASE_URL=/api`.
 3. Render: `ALLOWED_ORIGINS=https://<vercel-domain>` (the exact origin, no path or slash).
 4. Render: `EMAIL_VERIFICATION_BASE_URL=https://<vercel-domain>/verify-email` and
    `PASSWORD_RESET_BASE_URL=https://<vercel-domain>/reset-password`.
 
-Redeploy Vercel (build-time values changed) and Render (runtime values changed). Until step 1 is
-done, the Vercel build intentionally fails rather than deploying a placeholder destination.
+Redeploy Vercel (build-time values changed) and Render (runtime values changed).
 
 ## Database migrations
 
@@ -729,9 +727,8 @@ inconsistent artifacts are not repaired automatically; a document left in
 
 These are deliberate fail-safes, not suggestions:
 
-- **Vercel build:** fails if `RENDER_BACKEND_URL` is missing/invalid or if
-  `VITE_API_BASE_URL` is missing or not exactly `/api`. A local `npm run build` does not need
-  either value and still succeeds.
+- **Vercel build:** fails if `VITE_API_BASE_URL` is missing or not exactly `/api`.
+  A local `npm run build` does not need it and still succeeds.
 - **Render startup (`APP_ENV=production`):** refuses to start if a required secret is missing or
   still a placeholder, if `ALLOWED_ORIGINS` is missing/`*`/not HTTPS, if the database URL lacks
   `sslmode=require`/`sslmode=verify-full`, if SMTP is selected without `SMTP_USE_TLS=true`, if
@@ -787,10 +784,10 @@ Each step marks whether it is local-only or needs external credentials/approval.
    release; see “Database migrations”). Never use the pooled URL.
 7. **Deploy Render and verify health.** [Approval] Wait for the deploy and check
    `https://<render-service-host>/health` and `/ready`.
-8. **Configure Vercel `RENDER_BACKEND_URL`.** [External] Set it to the Render HTTPS origin and
-   keep `VITE_API_BASE_URL=/api`. Confirm in the dashboard that the Root Directory is
-   `frontend` and no command overrides diverge from the pins in `vercel.ts` /
-   `vercel.config.mjs` (dashboard verification itself is a live-only step).
+8. **Confirm the Vercel `/api` configuration.** [External] Confirm `frontend/vercel.json`
+   pins `/api/*` to the Render HTTPS origin and keep `VITE_API_BASE_URL=/api`. Confirm in
+   the dashboard that the Root Directory is `frontend` and no command overrides diverge
+   from the pins in `vercel.json` (dashboard verification itself is a live-only step).
 9. **Redeploy Vercel.** [External] A configuration or environment change requires a new build.
 10. **Run production HTTPS smoke tests.** [External] Follow “Post-deploy smoke tests” below.
 
@@ -855,8 +852,8 @@ code runs; it does not revert schema changes or bring back deleted rows.
 | Logged out on reload or after ~15 minutes | Refresh cookie path does not match the `/api` prefix | Set `REFRESH_COOKIE_PATH=/api/auth` and redeploy Render. |
 | CORS error | `ALLOWED_ORIGINS` is missing, has a path/trailing slash, or uses `http://` | Use the exact `https://<vercel-domain>` origin. |
 | `502`/`503`/`504` on first request | Render cold start or Neon suspended | Wait for the wake banner to finish; retry. |
-| `/api/health` returns 404 | `RENDER_BACKEND_URL` points at the wrong host, or the Vercel project is serving an old deployment | Fix `RENDER_BACKEND_URL`, redeploy Vercel, and confirm the build log shows the `/api/*` rewrite. |
-| Vercel build fails with `RENDER_BACKEND_URL is required` | The variable is missing for Production/Preview | Add `RENDER_BACKEND_URL=https://<render-service-host>` and redeploy. |
+| `/api/health` returns 404 | The static `/api` rewrite in `frontend/vercel.json` points at the wrong host, or the Vercel project is serving an old deployment | Fix the destination in `frontend/vercel.json`, redeploy Vercel, and confirm the deployed rewrite. |
+| Vercel build fails during config load | A dynamic `vercel.ts` config was restored next to `vercel.json` | Keep exactly one config file (`frontend/vercel.json`); remove `vercel.ts`. |
 | Vercel build fails with `VITE_API_BASE_URL must be exactly /api` | The frontend was pointed at a full backend URL or a path other than `/api` | Set `VITE_API_BASE_URL=/api` and redeploy; keep the browser same-origin. |
 | Signup succeeds but no email | Resend domain unverified, sender mismatch, or quota exhausted | Verify the domain, match `EMAIL_FROM`, check quota. |
 | Email provider rejects SMTP | Render Free blocks ports 25/465/587 | Use Resend HTTPS or an allowed port such as 2525. |
@@ -873,7 +870,7 @@ code runs; it does not revert schema changes or bring back deleted rows.
   only in the Render/Vercel dashboards or local untracked `.env` files.
 - Rotate a secret immediately if it is ever exposed in a commit, log, screenshot, or chat.
 - The frontend must never contain backend secrets; only `VITE_*` values are exposed to the browser.
-  `RENDER_BACKEND_URL` is read only by `frontend/vercel.ts` at build time and is not shipped.
+  The Render origin pinned in `frontend/vercel.json` is public routing configuration, not a secret.
 - Filebase (through the S3-compatible `r2` backend; Cloudflare R2 is the alternative) is
   used for persistent artifacts; the bucket must remain private and its credentials server-side only.
 

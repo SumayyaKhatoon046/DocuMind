@@ -6,7 +6,7 @@
 // Vercel build (VERCEL is unset), so it keeps working with the development fallback.
 //
 // The production value is always `/api`: browser requests stay same-origin and Vercel's
-// `vercel.ts` rewrite forwards them to Render. That same-origin prefix is what keeps the
+// `vercel.json` rewrite forwards them to Render. That same-origin prefix is what keeps the
 // HttpOnly refresh cookie first-party; a full Render URL here would break authentication CORS.
 
 const SAME_ORIGIN_PATH = /^\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*$/;

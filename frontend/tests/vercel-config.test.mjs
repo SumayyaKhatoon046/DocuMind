@@ -2,7 +2,6 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
-import * as vercelModule from "../vercel.config.mjs";
 import { buildConfig } from "../vercel.config.mjs";
 
 function apiRewrite(config) {
@@ -14,12 +13,42 @@ function headerMap(config) {
   return Object.fromEntries(rule.headers.map(({ key, value }) => [key, value]));
 }
 
-test("exports the NAMED config object documented by Vercel (not a default export)", () => {
-  // https://vercel.com/docs/project-configuration/vercel-ts
-  // "the final set of rules and configuration properties must be in a `config` struct export"
-  assert.equal(typeof vercelModule.config, "object");
-  assert.ok(Array.isArray(vercelModule.config.rewrites));
-  assert.equal(vercelModule.default, undefined);
+function loadStaticConfig() {
+  return JSON.parse(readFileSync(new URL("../vercel.json", import.meta.url), "utf8"));
+}
+
+test("static vercel.json is the single active Vercel config file", () => {
+  const stat = loadStaticConfig();
+  assert.equal(stat.installCommand, "npm ci");
+  assert.equal(stat.buildCommand, "npm run build");
+  assert.equal(stat.outputDirectory, "dist");
+  assert.equal(existsSync(new URL("../vercel.ts", import.meta.url)), false);
+  assert.equal(existsSync(new URL("../vercel.mjs", import.meta.url)), false);
+});
+
+test("static vercel.json rewrites /api to the Render origin, SPA fallback last", () => {
+  const stat = loadStaticConfig();
+  assert.deepEqual(stat.rewrites, [
+    {
+      source: "/api/(.*)",
+      destination: "https://documind-api-2bfz.onrender.com/$1",
+    },
+    { source: "/(.*)", destination: "/index.html" },
+  ]);
+});
+
+test("static vercel.json preserves the security header values", () => {
+  const headers = headerMap(loadStaticConfig());
+  assert.equal(
+    headers["Content-Security-Policy"],
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests"
+  );
+  assert.equal(headers["X-Content-Type-Options"], "nosniff");
+  assert.equal(headers["X-Frame-Options"], "DENY");
+  assert.equal(headers["Referrer-Policy"], "strict-origin-when-cross-origin");
+  assert.equal(headers["Permissions-Policy"], "camera=(), microphone=(), geolocation=()");
+  assert.equal(headers["Strict-Transport-Security"], "max-age=31536000");
+  assert.doesNotMatch(headers["Strict-Transport-Security"], /includeSubDomains/i);
 });
 
 test("a full Render URL becomes the /api rewrite destination", () => {
@@ -124,12 +153,11 @@ test("headers do not disturb the rewrite order", () => {
   assert.equal(config.rewrites.at(-1).destination, "/index.html");
 });
 
-test("vercel.ts is the single config entry delegating to vercel.config.mjs", () => {
-  const entry = readFileSync(new URL("../vercel.ts", import.meta.url), "utf8");
-  assert.match(entry, /from "\.\/vercel\.config\.mjs"/);
-  assert.match(entry, /export const config = buildConfig\(\)/);
-  assert.equal(existsSync(new URL("../vercel.json", import.meta.url)), false);
-  assert.equal(existsSync(new URL("../vercel.mjs", import.meta.url)), false);
+test("vercel.config.mjs is a pure helper module with no load-time config evaluation", () => {
+  const source = readFileSync(new URL("../vercel.config.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /export const config = buildConfig\(\)/);
+  assert.equal(existsSync(new URL("../vercel.json", import.meta.url)), true);
+  assert.equal(existsSync(new URL("../vercel.ts", import.meta.url)), false);
 });
 
 test("package.json pins the Vite build script and supported Node range", () => {

@@ -12,7 +12,7 @@ things that most often go wrong when deploying:
   * render.yaml: 0.0.0.0, $PORT, /ready health check, NO migrations in build/start
     (migrations are a separate operator-approved CLI step), full Python version,
     proxy-safe upload limits and secrets that are not stored in the file
-  * frontend/vercel.ts: exactly one Vercel config, RENDER_BACKEND_URL based, SPA fallback last
+  * frontend/vercel.json: exactly one static Vercel config, pinned Render origin, SPA fallback last
   * .python-version exists, is a full version, and matches render.yaml
 Exit code 0 = all checks passed, 1 = at least one problem.
 """
@@ -160,7 +160,7 @@ check(not local_refs, "Frontend has no hardcoded localhost (only the dev fallbac
 frontend_env = read(ROOT / "frontend" / ".env.example")
 names = re.findall(r"^([A-Z_][A-Z0-9_]*)=", frontend_env, flags=re.M)
 check(names and all(name.startswith("VITE_") for name in names), "frontend/.env.example has only VITE_ variables", f"Unexpected variables in frontend/.env.example: {names}")
-check("vercel.ts" in frontend_env and "RENDER_BACKEND_URL" in frontend_env, "frontend/.env.example documents vercel.ts and RENDER_BACKEND_URL", "frontend/.env.example must explain the vercel.ts + RENDER_BACKEND_URL routing")
+check("vercel.json" in frontend_env and "VITE_API_BASE_URL=/api" in frontend_env, "frontend/.env.example documents vercel.json and the /api base", "frontend/.env.example must explain the vercel.json routing and VITE_API_BASE_URL=/api")
 
 # 4. CORS reads the environment and never uses a wildcard ---------------------------------
 main_py = read(ROOT / "backend" / "app" / "main.py")
@@ -259,26 +259,23 @@ check(
 )
 check(re.search(r"^pytest==", requirements, flags=re.M) is None, "Production requirements exclude pytest", "backend/requirements.txt must not install pytest in production")
 
-# 7. Vercel configuration: one dynamic entry point, no placeholder destination ------------
-# vercel.ts is the supported programmatic config filename; the logic it re-exports
-# lives in vercel.config.mjs, which is NOT itself a Vercel configuration filename.
+# 7. Vercel configuration: one static entry point, pinned Render origin ------------------
+# vercel.json is the single active config filename; vercel.config.mjs is retained
+# only as a pure logic module and is NOT itself a Vercel configuration filename.
 vercel_ts = ROOT / "frontend" / "vercel.ts"
 vercel_json = ROOT / "frontend" / "vercel.json"
 vercel_mjs = ROOT / "frontend" / "vercel.mjs"
 vercel_logic = ROOT / "frontend" / "vercel.config.mjs"
-check(vercel_ts.exists(), "frontend/vercel.ts exists", "frontend/vercel.ts is missing")
-check(not vercel_json.exists() and not vercel_mjs.exists(), "Only one Vercel config file exists (vercel.ts)", "frontend/vercel.json and frontend/vercel.mjs must not exist; Vercel allows one configuration file per project (vercel.ts)")
-vercel_entry_text = read(vercel_ts) if vercel_ts.exists() else ""
-check("./vercel.config.mjs" in vercel_entry_text and "export const config" in vercel_entry_text, "vercel.ts re-exports the config from vercel.config.mjs", "frontend/vercel.ts must import buildConfig from ./vercel.config.mjs and export const config")
-vercel_text = read(vercel_logic) if vercel_logic.exists() else ""
-check("RENDER_BACKEND_URL" in vercel_text, "vercel.config.mjs reads RENDER_BACKEND_URL", "frontend/vercel.config.mjs must read the RENDER_BACKEND_URL environment variable")
-check("REPLACE_WITH" not in vercel_text and "onrender.com" not in vercel_text, "vercel.config.mjs has no hardcoded or placeholder backend host", "frontend/vercel.config.mjs must not contain a placeholder or hardcoded Render host")
-check('"/api/(.*)"' in vercel_text, "vercel.config.mjs forwards /api/* to the backend", "frontend/vercel.config.mjs must rewrite /api/(.*) to RENDER_BACKEND_URL")
-check('"/index.html"' in vercel_text, "vercel.config.mjs keeps the SPA fallback", "frontend/vercel.config.mjs must keep the /(.*) -> /index.html SPA fallback")
+check(vercel_json.exists(), "frontend/vercel.json exists", "frontend/vercel.json is missing")
+check(not vercel_ts.exists() and not vercel_mjs.exists(), "Only one Vercel config file exists (vercel.json)", "frontend/vercel.ts and frontend/vercel.mjs must not exist; Vercel allows one configuration file per project (vercel.json)")
+check(vercel_logic.exists(), "vercel.config.mjs pure helper module retained", "frontend/vercel.config.mjs (pure logic module) is missing")
+vercel_text = read(vercel_json) if vercel_json.exists() else ""
+check("REPLACE_WITH" not in vercel_text, "vercel.json has no placeholder backend host", "frontend/vercel.json must not contain a REPLACE_WITH placeholder host")
+check('"destination": "https://documind-api-2bfz.onrender.com/$1"' in vercel_text, "vercel.json forwards /api/* to the Render origin", "frontend/vercel.json must rewrite /api/(.*) to the pinned Render origin")
+check('"/index.html"' in vercel_text, "vercel.json keeps the SPA fallback", "frontend/vercel.json must keep the /(.*) -> /index.html SPA fallback")
 
 deployment = read(ROOT / "DEPLOYMENT.md") if (ROOT / "DEPLOYMENT.md").exists() else ""
-check("RENDER_BACKEND_URL" in deployment and "vercel.ts" in deployment, "DEPLOYMENT.md documents the new Vercel routing", "DEPLOYMENT.md must document RENDER_BACKEND_URL and frontend/vercel.ts")
-check("frontend/vercel.json" not in deployment, "DEPLOYMENT.md has no stale vercel.json instructions", "DEPLOYMENT.md still tells the reader to edit frontend/vercel.json")
+check("frontend/vercel.json" in deployment and "VITE_API_BASE_URL=/api" in deployment, "DEPLOYMENT.md documents the static Vercel routing", "DEPLOYMENT.md must document frontend/vercel.json and VITE_API_BASE_URL=/api")
 
 # 8. .gitignore ---------------------------------------------------------------------------
 gitignore = read(ROOT / ".gitignore") if (ROOT / ".gitignore").exists() else ""

@@ -3,6 +3,7 @@
 These are fast, offline checks. They read the repository's deployment files and validate the
 fail-safes that prevent a broken production deploy. No credentials or network are used.
 """
+import json
 import re
 from pathlib import Path
 
@@ -123,11 +124,11 @@ def test_render_shutdown_window_exceeds_graceful_timeout_exceeds_drain():
             r"key:\s*WORKER_SHUTDOWN_TIMEOUT_SECONDS\s*\n\s*value:\s*(\d+)", render
         ).group(1)
     )
-    render_window = int(re.search(r"maxShutdownDelaySeconds:\s*(\d+)", render).group(1))
+    # maxShutdownDelaySeconds is unsupported on the free plan (Render rejects
+    # the blueprint), so it must stay absent and the platform default applies.
+    assert "maxShutdownDelaySeconds" not in render
 
     assert graceful >= drain + 10, "Gunicorn must outlast the app drain with a margin"
-    assert render_window >= graceful + 10, "Render must outlast Gunicorn with a margin"
-    assert render_window <= 300, "Render's documented maximum is 300 seconds"
 
 
 def test_render_blueprint_declares_each_secret_without_a_value():
@@ -187,36 +188,37 @@ def test_storage_docs_describe_filebase_production_and_cloudflare_only_account_i
 
 # --------------------------------------------------------------------------- Vercel
 def test_only_one_vercel_config_file_exists():
-    # vercel.ts is the supported programmatic configuration filename; vercel.mjs
-    # is not a configuration filename and must not exist as one.
-    assert (FRONTEND / "vercel.ts").is_file()
-    assert not (FRONTEND / "vercel.json").exists()
+    # vercel.json is the single active static configuration filename; vercel.ts
+    # (the former dynamic entry point) and vercel.mjs must not exist as competing
+    # config files. vercel.config.mjs remains only as a pure logic module.
+    assert (FRONTEND / "vercel.json").is_file()
+    assert not (FRONTEND / "vercel.ts").exists()
     assert not (FRONTEND / "vercel.mjs").exists()
     assert (FRONTEND / "vercel.config.mjs").is_file()
 
 
-def test_vercel_config_reads_the_environment_not_a_placeholder():
-    entry = _text(FRONTEND / "vercel.ts")
-    assert "./vercel.config.mjs" in entry
-    assert "export const config" in entry
-    text = _text(FRONTEND / "vercel.config.mjs")
-    assert "RENDER_BACKEND_URL" in text
+def test_vercel_config_pins_the_render_origin_not_a_placeholder():
+    text = _text(FRONTEND / "vercel.json")
+    stat = json.loads(text)
     assert "REPLACE_WITH" not in text
-    assert "onrender.com" not in text
-    assert '"/api/(.*)"' in text
-    assert '"/index.html"' in text
+    assert stat["rewrites"][0] == {
+        "source": "/api/(.*)",
+        "destination": "https://documind-api-2bfz.onrender.com/$1",
+    }
+    # The API rewrite must stay ahead of the SPA fallback.
+    assert stat["rewrites"][-1] == {"source": "/(.*)", "destination": "/index.html"}
 
 
 def test_frontend_env_example_explains_the_build_time_values():
     text = _text(FRONTEND / ".env.example")
-    assert "RENDER_BACKEND_URL" in text and "vercel.ts" in text
+    assert "vercel.json" in text
     assert "VITE_API_BASE_URL=/api" in text
 
 
-def test_deployment_guide_documents_the_dynamic_vercel_flow():
+def test_deployment_guide_documents_the_static_vercel_flow():
     text = _text(ROOT / "DEPLOYMENT.md")
-    assert "RENDER_BACKEND_URL" in text and "vercel.ts" in text
-    assert "frontend/vercel.json" not in text
+    assert "frontend/vercel.json" in text
+    assert "VITE_API_BASE_URL=/api" in text
 
 
 # --------------------------------------------------------------------------- Batch 4: deployment safeguards
@@ -259,13 +261,30 @@ def test_deployment_documents_batch1_auth_variables():
 
 
 def test_vercel_config_pins_install_build_and_output():
-    """Batch 4 G1: Vercel commands are pinned in vercel.config.mjs (the logic
-    module re-exported by vercel.ts) instead of relying on dashboard defaults
-    diverging from the repo; vercel.mjs itself is not a supported filename."""
-    text = _text(FRONTEND / "vercel.config.mjs")
-    assert 'installCommand: "npm ci"' in text
-    assert 'buildCommand: "npm run build"' in text
-    assert 'outputDirectory: "dist"' in text
+    """Batch 4 G1: Vercel commands are pinned in the static vercel.json
+    instead of relying on dashboard defaults diverging from the repo;
+    vercel.mjs itself is not a supported filename."""
+    stat = json.loads(_text(FRONTEND / "vercel.json"))
+    assert stat["installCommand"] == "npm ci"
+    assert stat["buildCommand"] == "npm run build"
+    assert stat["outputDirectory"] == "dist"
+
+
+def test_static_vercel_config_preserves_security_headers():
+    stat = json.loads(_text(FRONTEND / "vercel.json"))
+    rule = next(item for item in stat["headers"] if item["source"] == "/(.*)")
+    headers = {item["key"]: item["value"] for item in rule["headers"]}
+    assert headers["Content-Security-Policy"].startswith("default-src 'self'")
+    assert "frame-ancestors 'none'" in headers["Content-Security-Policy"]
+    assert "unsafe-eval" not in headers["Content-Security-Policy"]
+    assert headers["X-Content-Type-Options"] == "nosniff"
+    assert headers["X-Frame-Options"] == "DENY"
+    assert headers["Referrer-Policy"] == "strict-origin-when-cross-origin"
+    assert "camera=()" in headers["Permissions-Policy"]
+    # Static config cannot condition HSTS on the deployment environment, so it
+    # is always emitted (still without includeSubDomains, as before).
+    assert headers["Strict-Transport-Security"] == "max-age=31536000"
+    assert "includeSubDomains" not in headers["Strict-Transport-Security"]
 
 
 # --------------------------------------------------------------------------- Batch 4 G2: env contract
@@ -309,7 +328,7 @@ def test_render_sync_false_keys_are_the_documented_dashboard_set():
 def test_frontend_build_config_contains_no_backend_secret_names():
     """Tasks 7/10: frontend build configuration files must never reference
     backend secret variable names (which would invite VITE_-style exposure)."""
-    for name in ("vercel.ts", "vercel.config.mjs", "build-env.mjs", "vite.config.js"):
+    for name in ("vercel.json", "vercel.config.mjs", "build-env.mjs", "vite.config.js"):
         text = _text(FRONTEND / name)
         for secret in (
             "JWT_SECRET",
@@ -325,19 +344,19 @@ def test_frontend_build_config_contains_no_backend_secret_names():
 
 # --------------------------------------------------------------------------- Batch 4 G3: shutdown chain + preflight
 def test_render_shutdown_chain_values_are_consistent():
-    """Task 11: Render shutdown delay (60) > Gunicorn graceful timeout (45) >
-    app drain (30), each level with at least the documented 10s margin --
-    parsed from the actual files, not hardcoded copies."""
+    """Task 11: Gunicorn graceful timeout (45) > app drain (30) with at least
+    the documented 10s margin -- parsed from the actual files, not hardcoded
+    copies. `maxShutdownDelaySeconds` must stay absent: Render rejects it on
+    the free plan, so the platform default window applies."""
     render = _text(ROOT / "render.yaml")
-    shutdown = int(re.search(r"maxShutdownDelaySeconds:\s*(\d+)", render).group(1))
+    assert "maxShutdownDelaySeconds" not in render
     graceful = int(re.search(r"--graceful-timeout\s+(\d+)", render).group(1))
     drain = int(
         re.search(
             r"key:\s*WORKER_SHUTDOWN_TIMEOUT_SECONDS\s*\n\s*value:\s*(\d+)", render
         ).group(1)
     )
-    assert shutdown > graceful > drain
-    assert shutdown - graceful >= 10
+    assert graceful > drain
     assert graceful - drain >= 10
     assert "--keep-alive 2" in render
 

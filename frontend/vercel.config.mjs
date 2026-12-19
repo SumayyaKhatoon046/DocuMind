@@ -1,18 +1,12 @@
-// Vercel build-time configuration logic for the DocuMind frontend.
-//
-// This is a plain logic module, NOT a Vercel configuration filename: Vercel
-// loads the project configuration from `vercel.ts` (project Root Directory
-// `frontend`), which imports and re-exports the config built here.
-// `RENDER_BACKEND_URL` is a Vercel Environment Variable (Production, and Preview
-// if you use preview deployments). It is NOT a VITE_ variable, so it is used only
-// while generating the rewrite and is never shipped to the browser.
+// Pure build-time configuration logic for the DocuMind frontend, retained for tests.
+// The active Vercel project configuration is the static `vercel.json` in this
+// directory: dashboard environment variables are unavailable while Vercel
+// evaluates dynamic configuration, so the /api rewrite destination is pinned
+// there instead of generated from RENDER_BACKEND_URL at load time. The Render
+// origin is public infrastructure configuration, not a secret.
 //
 // The rewrite keeps browser calls same-origin under /api, which is required for the
 // HttpOnly refresh cookie. The backend must use REFRESH_COOKIE_PATH=/api/auth.
-//
-// If the variable is missing on Vercel, fail the build instead of deploying a
-// placeholder destination. A local `npm run build` (VERCEL unset) still succeeds
-// without a backend URL.
 function normalizeBackendUrl(raw) {
   const value = String(raw || "").trim();
   if (!value) return "";
@@ -103,5 +97,3 @@ export function buildConfig(env = process.env) {
     ],
   };
 }
-
-export const config = buildConfig();
